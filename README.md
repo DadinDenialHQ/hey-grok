@@ -1,79 +1,159 @@
-# Hey Grok for Mac
+<p align="center"><img src="assets/grok-voice-logo-with-text.png" alt="Hey Grok logo" width="220"></p>
 
-The same instructions are in **Hey Grok - Install Guide.pdf**, included in this download.
+# Hey Grok
 
-## What it is
+**Hey Grok** is a small macOS menu bar companion for **Grok Bot**. It gives Grok Bot's voice chat and microphone a set of keyboard shortcuts, keeps an eye on your call from the menu bar, and lets you unmute by saying "hey Grok". It lives only in the menu bar (no Dock icon) and works by pressing Grok Bot's own buttons through macOS Accessibility.
 
-Say "Hey Grok" and Grok Bot's voice chat starts, with no clicking. Hey Grok runs quietly in the menu bar at the top of your screen, and it's free.
+- **F4** starts and ends a Grok voice chat.
+- **F5** mutes and unmutes Grok's mic during a call, and holding it works as push-to-talk.
+- **Say "hey Grok"** while a call is muted to go live again.
+- **The menu bar icon** shows whether a call is live or muted.
 
-It listens for the words "Hey Grok". When it hears them, it brings Grok Bot to the front and starts voice chat with the same keys you'd press yourself: Command+L, Tab, Tab, Tab, Space.
+Requires macOS 13 or later and Grok Bot installed in Applications. Current version: 0.1.
 
-## What you need
+## Always there, in the menu bar
 
-- A Mac with Apple silicon (M1 or newer).
-- macOS 14.4 or later.
-- The Grok Bot app, installed and signed in.
+Hey Grok runs quietly in the background once it opens, and by default it starts automatically when you log in. It watches Grok Bot's call state about twice a second (read-only) and updates its menu bar icon to match.
 
-## 1. Install
+## F4 and F5 hotkey toggles
 
-1. Double-click **Hey-Grok-mac.zip** to unzip it. A folder called **Hey-Grok-mac** appears.
-2. Open that folder and drag **Hey Grok** into your **Applications** folder.
+Hey Grok reads the physical F4 (Spotlight/search) and F5 (Dictation/mic) keys directly, so no keyboard remapping tool is needed. Which app is in front decides whether the keys act:
 
-Or, if you prefer, open Terminal in that folder and run `sh install.sh`. It puts Hey Grok in Applications for you.
+| Where you are | F4 | F5 |
+|---|---|---|
+| Grok Bot is in front | Starts or ends voice | Controls the mic during a call |
+| Hey Grok is in front (for example its Settings window) | Starts or ends voice | Controls the mic during a call |
+| Any other app, **default setting** | Works normally for that app | Works normally for that app |
+| Any other app, **"Allow F4 & F5 in other apps" on** | Starts or ends voice | Controls the mic during a call |
 
-## 2. Open it the first time
+**F4 (voice toggle)**
+- Brings Grok Bot forward (launches it if it isn't running, unhides it and unminimizes its windows), then presses **"Hang up"** if a call is running, or **"Start voice chat"** otherwise.
+- Shows a green Grok face with **VOICE ON**, or a red one with **VOICE OFF**, in the bottom-right corner.
+- A second press within 0.5 seconds is ignored, so a double tap won't flip the call back.
+- If **"Start voice when F4 opens Grok"** is off and Grok Bot wasn't in front, F4 only brings Grok Bot forward.
+- If **"Minimize Grok after hanging up"** is on, Grok Bot's windows minimize about 0.3 seconds after F4 ends a call.
 
-macOS may warn that Hey Grok is from an unidentified developer. That's normal for a free app like this.
+**F5 (microphone)**
+- Only does something during an active Grok call. With no call, F5 goes to the app in front as usual (for example Dictation).
+- Reads Grok Bot's own mute button, so it always follows what Grok is really doing.
+- Tap while muted: the mic goes live and stays live (**LIVE**).
+- Tap while live: the mic mutes (**MUTED**).
+- Hold for 0.3 seconds or more while muted (with **Push-to-talk** on): the mic is live while held (**PUSH TO TALK**), and mutes again when you let go.
 
-1. Click **Done** (not "Move to Trash").
-2. Open **System Settings**, then **Privacy & Security**, and scroll down.
-3. Next to the message about Hey Grok, click **Open Anyway**. Confirm with **Open Anyway** again, and enter your password if asked.
+## Opt-in: Allow F4 & F5 in other apps
 
-You can also right-click (Control-click) Hey Grok in Applications and choose **Open**, or run:
+This setting is **off by default**. While it's off, F4 and F5 always work when Grok Bot or Hey Grok is in front, and they keep their normal jobs in every other app.
 
-    xattr -dr com.apple.quarantine "/Applications/Hey Grok.app"
+Turning it on lets F4 and F5 work from any app. The first time, Hey Grok shows a one-time warning listing shortcuts in other apps that will stop working:
 
-## 3. Give it permission
+| App | What F4 or F5 normally does |
+|---|---|
+| Browsers (Chrome, Safari, Firefox) | F5 refreshes the page |
+| VS Code and Xcode | F5 starts run/debug |
+| PowerPoint | F5 starts the slideshow |
+| Word and Excel | F4 repeats the last action |
 
-1. **Microphone:** when macOS asks, click **Allow**.
-2. **Accessibility:** open **System Settings**, then **Privacy & Security**, then **Accessibility**. Turn on the switch next to **Hey Grok**. If you don't see it, click **+**, open **Applications**, choose **Hey Grok**, and click Open. This is the step people most often get stuck on. Without it, Hey Grok hears you but can't start voice chat.
-3. **Quit and reopen Hey Grok** so it picks up the new permission. To quit, click its icon in the menu bar and choose **Quit Hey Grok**, then open it again from Applications.
-4. If macOS asks whether Hey Grok may **control Grok Bot**, click **OK**.
+Choose **Enable** to turn it on, or **Cancel** to leave it off. You can turn it off again at any time in Settings. See [F4 & F5 behavior](docs/f4-f5-behavior.md).
 
-## Using it
+<p align="center"><img src="assets/settings.png" alt="Hey Grok Settings with Allow F4 &amp; F5 in other apps switched off" width="380"></p>
 
-- Keep **Grok Bot open**, with its message box **empty** and voice chat **off**.
-- Say **"Hey Grok"**. Voice chat starts.
-- If Grok Bot's voice chat is already on, Hey Grok skips it, so it won't interrupt a call.
-- After it hears you, it ignores "Hey Grok" for 10 seconds so it doesn't start twice.
+<p align="center"><img src="assets/settings-f4f5-warning.png" alt="One-time warning shown before allowing F4 and F5 in other apps" width="380"></p>
 
-## Start it when you log in (optional)
+## Fallback hotkeys
 
-Open **System Settings**, then **General**, then **Login Items**. Under "Open at Login", click **+** and choose **Hey Grok** from Applications.
+Hey Grok also listens for two fallback shortcuts, which work **from any app** no matter what the "Allow F4 & F5 in other apps" setting is:
 
-## If something goes wrong
+- **F18**: same as F4 (start or end voice).
+- **Command+Shift+0**: same as F5 (mute, unmute, push-to-talk).
 
-- **It hears you, but nothing happens.** The Accessibility permission may not have stuck. In **System Settings > Privacy & Security > Accessibility**, select **Hey Grok** and click **−** to remove it. Then click **+**, add **Hey Grok** from Applications again, and make sure it's switched on. Quit and reopen Hey Grok.
-- **Nothing happens at all.** Make sure Grok Bot is open, its message box is empty, and voice chat is off.
-- **It fires when you didn't say it, or it doesn't hear you.** How sensitive it is is set inside the app and can't be changed from the menu.
-- **Quitting Hey Grok.** Click its menu bar icon and choose **Quit Hey Grok**. On Macs with a notch, the icon can be hidden if the menu bar is crowded. In that case, open **Activity Monitor** (in Applications, then Utilities), search for **Hey Grok**, select it, and click the stop button.
-- **Checking the log.** Hey Grok keeps a record in `~/Library/Logs/HeyGrok.log`. In Finder, choose **Go > Go to Folder…**, paste that path, and press Return.
-- **Don't run two copies.** If you also run the Hey Grok script in Terminal, quit one of them.
+They're handy if you leave the opt-in off but still want a global shortcut. Each one is only registered while its matching setting (**F4 voice toggle** or **F5 microphone**) is on. See [Hotkey toggles](docs/hotkey-toggles.md).
 
-## Uninstall
+## Menu bar logo and status
 
-1. Quit Hey Grok.
-2. If you added it to Login Items, remove it there (System Settings > General > Login Items, select Hey Grok, click −).
-3. Drag **Hey Grok** from Applications to the Trash.
-4. Optionally, remove it from the Accessibility list (select it, click −).
-5. Optionally, delete its leftover files: `~/Library/Application Support/Hey Grok` and `~/Library/Logs/HeyGrok.log`.
+| Menu bar shows | Meaning |
+|---|---|
+| The Hey Grok app icon | No call is running |
+| Green Grok face with **live** | A call is running and Grok's mic is live |
+| Red Grok face with **muted** | A call is running and Grok's mic is muted |
 
-## Good to know
+- **Click** the icon during a call to mute or unmute, from any app, without bringing Grok Bot forward.
+- **Right-click**, Control-click or Option-click (or any click when no call is running) to open the menu: F4 and F5 on/off status, Settings, Show Tour and Quit Hey Grok.
 
-- The wake word inside the app is a personal "Hey Grok" model. It works best for voices similar to the one it was trained on.
+See [Menu bar icon](docs/menu-bar-icon.md).
 
-Hey Grok is an unofficial, fan-made tool. It is not affiliated with, endorsed by, or made by xAI or Grok.
+## Wake word
 
-## Download
+With **"Say 'hey Grok' to unmute"** on (the default), Hey Grok listens for "hey Grok" **only while a call is running and Grok's mic is muted**. Hearing it unmutes the mic. It never mutes a live mic and never starts or ends a call. Speech is recognized on your Mac only; nothing is sent to Apple. See [Wake word](docs/wake-word.md).
 
-Grab **Hey-Grok-mac.zip** from the [latest release](https://github.com/dreymhicks-boop/hey-grok/releases/latest), unzip it, and follow the install guide PDF inside.
+## Settings
+
+Open **Settings…** from the menu bar menu (or press Command+, while the menu is open). Changes apply right away.
+
+| Section | Setting | Default |
+|---|---|---|
+| Flash overlays | Flash overlay size (50% to 300%), with Reset to defaults | 100% |
+| Shortcuts | Allow F4 & F5 in other apps | Off |
+| Shortcuts | F4 voice toggle | On |
+| Shortcuts | F5 microphone | On |
+| Shortcuts | Push-to-talk (under F5 microphone) | On |
+| Voice | On-screen overlays | On |
+| Voice | Start voice when F4 opens Grok | On |
+| Voice | Say 'hey Grok' to unmute | On |
+| Voice | Minimize Grok after hanging up | Off |
+| General | Open at login | On |
+
+The first time Hey Grok opens, a short tour walks through F4, F5, the icon and Settings. **Show tour again** brings it back.
+
+## Permissions
+
+- **Accessibility** is required. Hey Grok uses it to press Grok Bot's buttons and to restore or minimize its windows. Without it, Settings shows "Accessibility needed" and the menu shows "Accessibility not granted".
+- **Microphone** and **Speech Recognition** are asked for only when the wake word is on and starts listening.
+- **Input Monitoring** isn't normally needed. Hey Grok asks for it only if macOS refuses to let it watch the F4 and F5 keys.
+
+See [Permissions](docs/permissions.md).
+
+## Build and install
+
+You need a Mac with the Xcode Command Line Tools (which provide /usr/bin/swiftc).
+
+~~~bash
+git clone https://github.com/DadinDenialHQ/hey-grok.git
+cd <repository folder>
+./build.sh
+~~~
+
+build.sh creates "Hey Grok.app" in the same folder. It doesn't install or launch anything.
+
+1. Quit any older copy of Hey Grok (or Grok Voice / Grok Key) from its menu bar icon.
+2. Drag **"Hey Grok.app"** into Applications.
+3. Open it. Because it isn't notarized, macOS may warn that it can't check the app: right-click it and choose **Open**, or allow it in System Settings > Privacy & Security.
+4. Allow **Accessibility** when macOS asks, or add Hey Grok under System Settings > Privacy & Security > Accessibility.
+5. If you used Hammerspoon or Karabiner for F4 and F5 before, turn those rules off so a key press doesn't fire twice.
+
+Activity is logged to ~/Library/Logs/GrokVoice.log.
+
+**Snapshots without launching:** "Hey Grok.app/Contents/MacOS/GrokVoice" --snapshot <folder> renders the overlays, Settings, the warning, the tour and the menu to PNG files. Nothing is shown and no hotkeys are registered.
+
+## Settings guides
+
+- [Wake word](docs/wake-word.md)
+- [F4 & F5 behavior](docs/f4-f5-behavior.md)
+- [Menu bar icon](docs/menu-bar-icon.md)
+- [Permissions](docs/permissions.md)
+- [Hotkey toggles](docs/hotkey-toggles.md)
+
+## Source layout
+
+| File | What it is |
+|---|---|
+| GrokVoice.swift | The whole app |
+| Info.plist | App bundle information |
+| build.sh | Builds "Hey Grok.app" |
+| assets/ | App icon, logo, overlay faces and Settings screenshots |
+| docs/ | Settings guides |
+
+## Prebuilt Install Guide & Helper Script
+
+- [`Hey Grok - Install Guide.pdf`](Hey%20Grok%20-%20Install%20Guide.pdf) — step-by-step macOS install and permissions walkthrough
+- [`install.sh`](install.sh) — quick helper script to install `Hey Grok.app` into `/Applications`
+- [Latest release](https://github.com/DadinDenialHQ/hey-grok/releases/latest)

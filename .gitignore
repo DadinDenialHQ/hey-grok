@@ -1,0 +1,31 @@
+# macOS
+.DS_Store
+.AppleDouble
+._*
+.Spotlight-V100
+.Trashes
+Icon?
+
+# Build output
+*.app/
+*.icns
+*.iconset/
+build/
+DerivedData/
+
+# Swift / Xcode
+.build/
+.swiftpm/
+Packages/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+xcuserdata/
+*.xcuserstate
+*.dSYM/
+*.o
+*.swiftdeps
+
+# Editors
+.vscode/
+.idea/
+*.swp

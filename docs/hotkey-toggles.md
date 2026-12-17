@@ -1,0 +1,62 @@
+# Hotkey toggles: turning each shortcut on or off
+
+<p align="center"><img src="../assets/settings.png" alt="Hey Grok Settings, Shortcuts section" width="380"></p>
+
+Every shortcut in Hey Grok has its own switch, and changes apply right away. Open **Settings…** from the menu bar menu.
+
+## Shortcuts section
+
+### Allow F4 & F5 in other apps (off by default)
+Decides whether the physical F4 and F5 keys act in apps other than Grok Bot and Hey Grok. See [F4 & F5 behavior](f4-f5-behavior.md).
+
+### F4 voice toggle (on by default)
+> Tap F4 from any app to bring Grok Bot forward and start voice. Tap again to end it.
+
+- Switches F4 **and** the **F18** fallback on or off together.
+- When off, F4 is passed through to the app in front.
+
+### F5 microphone (on by default)
+> Tap F5 to mute or unmute Grok's mic from any app during a call. Click the menu-bar icon to do the same.
+
+- Switches F5 **and** the **Command+Shift+0** fallback on or off together.
+- When off, F5 is passed through.
+
+### Push-to-talk (on by default)
+> Hold F5 to talk while muted; release to mute again.
+
+- Sits under F5 microphone and is unavailable when F5 microphone is off.
+- When off, holding F5 while muted just unmutes, like a tap.
+
+The descriptions above quote the Settings text. Note that "from any app" depends on **Allow F4 & F5 in other apps**: by default the physical F4 and F5 keys act only when Grok Bot or Hey Grok is in front, while the fallbacks always work from any app.
+
+## Fallback shortcuts
+
+| Shortcut | Same as | Works from |
+|---|---|---|
+| **F18** | F4 | Any app, always |
+| **Command+Shift+0** | F5 | Any app, always (during a call) |
+
+The fallbacks don't depend on **Allow F4 & F5 in other apps**. They're registered only while their matching toggle (F4 voice toggle or F5 microphone) is on.
+
+On keyboards without an F18 key, F18 is mainly useful if another tool or a programmable keyboard sends it.
+
+## Voice section
+
+| Setting | Default | What it does |
+|---|---|---|
+| On-screen overlays | On | Shows the big voice and microphone flashes at the bottom right |
+| Start voice when F4 opens Grok | On | When off, F4 only opens or brings Grok Bot forward without starting voice |
+| Say 'hey Grok' to unmute | On | See [Wake word](wake-word.md) |
+| Minimize Grok after hanging up | Off | When on, Grok minimizes after F4 ends a voice chat |
+
+## Flash overlays
+
+**Flash overlay size** scales the F4 and F5 flashes from 50% to 300%. **Reset to defaults** puts the size back to 100% and turns **Start voice when F4 opens Grok** back on.
+
+## Checking status
+
+The menu bar menu shows **F4 voice toggle** and **F5 microphone** as On or Off.
+
+---
+
+More guides: [Wake word](wake-word.md) · [F4 & F5 behavior](f4-f5-behavior.md) · [Menu bar icon](menu-bar-icon.md) · [Permissions](permissions.md)

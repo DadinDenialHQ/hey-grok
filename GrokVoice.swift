@@ -1,0 +1,2183 @@
+// Grok Voice: standalone replacement for the Hammerspoon F4 -> Grok voice rule and the F5 mic mute rule.
+// Grok Voice catches the raw F4 (Spotlight) and F5 (Dictation) keys itself with an event tap; no Karabiner needed.
+// It still listens for F18 and Cmd+Shift+0 as a fallback (what Karabiner used to send).
+//   F4 (F18): from any app. Each tap, right away: bring Grok Bot to the front (launch it if needed, unhide, unminimize),
+//             then press "Hang up" (red logo, VOICE OFF) or "Start voice chat" (green logo, VOICE ON).
+//             A second press within 0.5 s of the last accepted press is ignored and logged.
+//             Grok is never minimized or hidden, unless "Minimize Grok after hanging up" is on and the press was Hang up.
+//   F5 (Cmd+Shift+0): from any app while a Grok call is active (passes through otherwise). Reads Grok's own mute button via Accessibility. Tap toggles mic mute; hold (0.3 s or more) while muted = push-to-talk, muted again on release.
+//
+// Flags: --dry              find buttons and log them but do not press or move windows
+//        --probe            find and log buttons, then exit (no hotkey registered)
+//        --snapshot <dir>   render overlays, settings, tour and menu PNGs to <dir> and exit (nothing shown, no hotkey)
+//        --snapshot-prefs <suite>  use a separate defaults suite for snapshots
+
+import AppKit
+import Speech
+import AVFoundation
+import CoreImage
+import SwiftUI
+import ApplicationServices
+import Carbon.HIToolbox
+import CoreAudio
+import ServiceManagement
+
+let args = CommandLine.arguments
+let DRY = args.contains("--dry")
+let PROBE = args.contains("--probe")
+let SNAPSHOT: String? = args.firstIndex(of: "--snapshot").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
+let MICSTATE = args.contains("--micstate")   // read-only: print Grok's mic state and exit
+let SNAPSHOT_PREFS: String? = args.firstIndex(of: "--snapshot-prefs").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
+
+let REPEAT_WINDOW = 0.5
+let VOICE_DELAY_RUNNING = 0.15
+let VOICE_DELAY_LAUNCH = 0.6
+let OVERLAY_SECONDS = 1.6
+let MIC_OVERLAY_SECONDS = 1.2
+let PTT_RELEASE_SECONDS = 0.6
+let PTT_HOLD = 0.3
+let MINIMIZE_DELAY = 0.3
+let UNMUTE_VOLUME: Float32 = 0.75   // same default Hammerspoon restores to
+
+let GREEN = NSColor(srgbRed: 0.13, green: 0.77, blue: 0.37, alpha: 1)
+let RED = NSColor(srgbRed: 0.90, green: 0.20, blue: 0.20, alpha: 1)
+
+// MARK: - Logging
+
+let logURL = FileManager.default.homeDirectoryForCurrentUser
+    .appendingPathComponent("Library/Logs/GrokVoice.log")
+
+func log(_ msg: String) {
+    let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+    let line = "\(f.string(from: Date())) \(msg)\n"
+    if SNAPSHOT != nil { return }
+    FileHandle.standardError.write(line.data(using: .utf8)!)
+    if let h = try? FileHandle(forWritingTo: logURL) {
+        h.seekToEndOfFile(); h.write(line.data(using: .utf8)!); try? h.close()
+    } else {
+        try? line.write(to: logURL, atomically: true, encoding: .utf8)
+    }
+}
+
+// MARK: - Settings (UserDefaults)
+
+final class Settings: ObservableObject {
+    static let shared = Settings()
+    let d: UserDefaults
+
+    // Opt-in: raw F4/F5 keys act as Grok hotkeys only when this is on (off by default).
+    @Published var useF4F5PrimaryHotkeys: Bool { didSet { d.set(useF4F5PrimaryHotkeys, forKey: "useF4F5PrimaryHotkeys") } }
+    @Published var f4F5WarningConfirmed: Bool { didSet { d.set(f4F5WarningConfirmed, forKey: "f4F5WarningConfirmed") } }
+    @Published var showF4F5Warning = false
+    @Published var f4Enabled: Bool { didSet { d.set(f4Enabled, forKey: "f4Enabled"); Hotkeys.shared.apply() } }
+    @Published var f5Enabled: Bool { didSet { d.set(f5Enabled, forKey: "f5Enabled"); Hotkeys.shared.apply() } }
+    @Published var pttEnabled: Bool { didSet { d.set(pttEnabled, forKey: "pttEnabled") } }
+    @Published var overlaysEnabled: Bool { didSet { d.set(overlaysEnabled, forKey: "overlaysEnabled") } }
+    @Published var minimizeAfterHangUp: Bool { didSet { d.set(minimizeAfterHangUp, forKey: "minimizeAfterHangUp") } }
+    @Published var startVoiceWhenF4Opens: Bool { didSet { d.set(startVoiceWhenF4Opens, forKey: "startVoiceWhenF4Opens") } }
+    @Published var overlayScale: Double { didSet { d.set(overlayScale, forKey: "overlayScale") } }
+    @Published var wakeWordEnabled: Bool { didSet { d.set(wakeWordEnabled, forKey: "wakeWordEnabled"); WakeWord.shared.update() } }
+    @Published var tourDone: Bool { didSet { d.set(tourDone, forKey: "tourDone") } }
+    @Published var loginItemOn = false
+    @Published var loginItemNote = ""
+    @Published var accessibilityOK = true
+
+    init() {
+        if let s = SNAPSHOT_PREFS, let u = UserDefaults(suiteName: s) { d = u } else { d = .standard }
+        d.register(defaults: ["useF4F5PrimaryHotkeys": false, "f4F5WarningConfirmed": false,
+                              "f4Enabled": true, "f5Enabled": true, "pttEnabled": true,
+                              "overlaysEnabled": true, "minimizeAfterHangUp": false,
+                              "startVoiceWhenF4Opens": true, "wakeWordEnabled": true,
+"overlayScale": 1.0])
+        useF4F5PrimaryHotkeys = d.bool(forKey: "useF4F5PrimaryHotkeys")
+        f4F5WarningConfirmed = d.bool(forKey: "f4F5WarningConfirmed")
+        f4Enabled = d.bool(forKey: "f4Enabled")
+        f5Enabled = d.bool(forKey: "f5Enabled")
+        pttEnabled = d.bool(forKey: "pttEnabled")
+        overlaysEnabled = d.bool(forKey: "overlaysEnabled")
+        minimizeAfterHangUp = d.bool(forKey: "minimizeAfterHangUp")
+        tourDone = d.bool(forKey: "tourDone")
+        startVoiceWhenF4Opens = d.bool(forKey: "startVoiceWhenF4Opens")
+        overlayScale = min(3.0, max(0.5, d.double(forKey: "overlayScale")))
+        wakeWordEnabled = d.bool(forKey: "wakeWordEnabled")
+        d.removeObject(forKey: "wakePhrase")   // custom wake word removed; locked to "hey Grok"
+    }
+
+    // Turning the F4/F5 opt-in on asks for the one-time warning first; turning it off applies right away.
+    func setF4F5Primary(_ on: Bool) {
+        if !on {
+            if useF4F5PrimaryHotkeys { useF4F5PrimaryHotkeys = false; log("F4 & F5 primary hotkeys: off (F4/F5 pass through)") }
+            showF4F5Warning = false
+            return
+        }
+        if useF4F5PrimaryHotkeys { return }
+        if f4F5WarningConfirmed {
+            useF4F5PrimaryHotkeys = true
+            log("F4 & F5 primary hotkeys: on")
+        } else {
+            showF4F5Warning = true
+            log("F4 & F5 primary hotkeys: showing one-time warning")
+        }
+    }
+
+    func confirmF4F5Warning() {
+        f4F5WarningConfirmed = true
+        useF4F5PrimaryHotkeys = true
+        showF4F5Warning = false
+        log("F4 & F5 primary hotkeys: warning confirmed, on")
+    }
+
+    func cancelF4F5Warning() {
+        showF4F5Warning = false
+        log("F4 & F5 primary hotkeys: warning cancelled, stays off")
+    }
+
+    // Resets the badge, overlay and F4 display options added with the Grok Live badge.
+    func resetDisplayDefaults() {
+        startVoiceWhenF4Opens = true
+        overlayScale = 1.0
+    }
+
+    func refreshStatus() {
+        if SNAPSHOT == nil {
+            loginItemOn = SMAppService.mainApp.status == .enabled
+            accessibilityOK = AXIsProcessTrusted()
+        } else {
+            accessibilityOK = true
+        }
+    }
+
+    // Launch at login is on by default: register unless the user turned it off in Settings.
+    func applyLoginDefault() {
+        guard SNAPSHOT == nil else { return }
+        if d.bool(forKey: "loginItemUserDisabled") { log("launch at login: off (turned off by user)"); refreshStatus(); return }
+        let st = SMAppService.mainApp.status
+        // Once after the rename to Hey Grok, re-register so Login Items shows the new name.
+        // Second pass: unregister, then register again on the next launch, so the entry is recreated under the new name.
+        let phase = d.integer(forKey: "loginItemRenamePhase")
+        if phase < 2 && !d.bool(forKey: "loginItemUserDisabled") {
+            if phase == 0 && st == .enabled {
+                do { try SMAppService.mainApp.unregister(); d.set(1, forKey: "loginItemRenamePhase"); log("launch at login: unregistered for rename; will register on next launch") }
+                catch { log("launch at login: unregister failed: \(error.localizedDescription)") }
+                refreshStatus(); return
+            }
+            if phase == 1 {
+                do { try SMAppService.mainApp.register(); d.set(2, forKey: "loginItemRenamePhase"); log("launch at login: registered fresh as Hey Grok") }
+                catch { log("launch at login: register failed: \(error.localizedDescription)") }
+                refreshStatus(); return
+            }
+        }
+        if false && st == .enabled && !d.bool(forKey: "loginItemRenamedHeyGrok") {
+            do {
+                try SMAppService.mainApp.unregister()
+                try SMAppService.mainApp.register()
+                d.set(true, forKey: "loginItemRenamedHeyGrok")
+                log("launch at login: re-registered after rename")
+            } catch { log("launch at login: re-register failed: \(error.localizedDescription)") }
+        }
+        if st == .enabled { log("launch at login: on") }
+        else {
+            do { try SMAppService.mainApp.register(); log("launch at login: registered (was \(st.rawValue))") }
+            catch { log("launch at login: register failed: \(error.localizedDescription)") }
+        }
+        refreshStatus()
+    }
+
+    func setLoginItem(_ on: Bool) {
+        d.set(!on, forKey: "loginItemUserDisabled")
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+            loginItemNote = ""
+        } catch {
+            loginItemNote = "macOS didn't allow the change: \(error.localizedDescription)"
+        }
+        refreshStatus()
+    }
+
+}
+
+// MARK: - Microphone (CoreAudio, default input device)
+
+func defaultInputDevice() -> AudioDeviceID? {
+    var id = AudioDeviceID(0)
+    var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+    var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
+                                          mScope: kAudioObjectPropertyScopeGlobal,
+                                          mElement: kAudioObjectPropertyElementMain)
+    let st = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &id)
+    return st == noErr && id != 0 ? id : nil
+}
+
+func inputAddr(_ selector: AudioObjectPropertySelector, _ element: AudioObjectPropertyElement) -> AudioObjectPropertyAddress {
+    AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioDevicePropertyScopeInput, mElement: element)
+}
+
+func getUInt32(_ dev: AudioDeviceID, _ selector: AudioObjectPropertySelector, _ element: AudioObjectPropertyElement) -> UInt32? {
+    var addr = inputAddr(selector, element)
+    guard AudioObjectHasProperty(dev, &addr) else { return nil }
+    var v: UInt32 = 0
+    var size = UInt32(MemoryLayout<UInt32>.size)
+    return AudioObjectGetPropertyData(dev, &addr, 0, nil, &size, &v) == noErr ? v : nil
+}
+
+func getFloat(_ dev: AudioDeviceID, _ selector: AudioObjectPropertySelector, _ element: AudioObjectPropertyElement) -> Float32? {
+    var addr = inputAddr(selector, element)
+    guard AudioObjectHasProperty(dev, &addr) else { return nil }
+    var v: Float32 = 0
+    var size = UInt32(MemoryLayout<Float32>.size)
+    return AudioObjectGetPropertyData(dev, &addr, 0, nil, &size, &v) == noErr ? v : nil
+}
+
+func setUInt32(_ dev: AudioDeviceID, _ selector: AudioObjectPropertySelector, _ element: AudioObjectPropertyElement, _ value: UInt32) {
+    var addr = inputAddr(selector, element)
+    guard AudioObjectHasProperty(dev, &addr) else { return }
+    var settable: DarwinBoolean = false
+    guard AudioObjectIsPropertySettable(dev, &addr, &settable) == noErr, settable.boolValue else { return }
+    var v = value
+    AudioObjectSetPropertyData(dev, &addr, 0, nil, UInt32(MemoryLayout<UInt32>.size), &v)
+}
+
+func setFloat(_ dev: AudioDeviceID, _ selector: AudioObjectPropertySelector, _ element: AudioObjectPropertyElement, _ value: Float32) {
+    var addr = inputAddr(selector, element)
+    guard AudioObjectHasProperty(dev, &addr) else { return }
+    var settable: DarwinBoolean = false
+    guard AudioObjectIsPropertySettable(dev, &addr, &settable) == noErr, settable.boolValue else { return }
+    var v = value
+    AudioObjectSetPropertyData(dev, &addr, 0, nil, UInt32(MemoryLayout<Float32>.size), &v)
+}
+
+func inputVolume(_ dev: AudioDeviceID) -> Float32? {
+    if let v = getFloat(dev, kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyElementMain) { return v }
+    let chans = [1, 2].compactMap { getFloat(dev, kAudioDevicePropertyVolumeScalar, AudioObjectPropertyElement($0)) }
+    return chans.isEmpty ? nil : chans.max()
+}
+
+func isMuted(_ dev: AudioDeviceID) -> Bool {
+    if let m = getUInt32(dev, kAudioDevicePropertyMute, kAudioObjectPropertyElementMain) { return m != 0 }
+    return (inputVolume(dev) ?? 0) < 0.01
+}
+
+// Hammerspoon savedVolume: remember the level from before muting, restore it when unmuting.
+var savedVolume: Float32 = UNMUTE_VOLUME
+
+func setInputVolume(_ dev: AudioDeviceID, _ v: Float32) {
+    if getFloat(dev, kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyElementMain) != nil {
+        setFloat(dev, kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyElementMain, v)
+    } else {
+        for ch in [1, 2] { setFloat(dev, kAudioDevicePropertyVolumeScalar, AudioObjectPropertyElement(ch), v) }
+    }
+}
+
+func setMuted(_ dev: AudioDeviceID, _ mute: Bool) {
+    setUInt32(dev, kAudioDevicePropertyMute, kAudioObjectPropertyElementMain, mute ? 1 : 0)
+    if mute {
+        if let v = inputVolume(dev), v > 0.01 { savedVolume = v }
+        setInputVolume(dev, 0)
+    } else {
+        setInputVolume(dev, savedVolume)
+    }
+}
+
+func unmuteMicIfMuted() {
+    guard let dev = defaultInputDevice() else { log("  no input device"); return }
+    guard isMuted(dev) else { return }
+    setMuted(dev, false)
+    log("  mic was muted; unmuted, volume \(Int(savedVolume * 100))")
+}
+
+// MARK: - Overlay windows
+
+func badgeScreenFrame() -> NSRect { (NSScreen.main ?? NSScreen.screens[0]).visibleFrame }
+
+func makeOverlayPanel(_ rect: NSRect) -> NSPanel {
+    let p = NSPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    p.isOpaque = false
+    p.backgroundColor = .clear
+    p.hasShadow = false
+    p.level = .screenSaver
+    p.ignoresMouseEvents = true
+    p.collectionBehavior = [.canJoinAllSpaces, .transient, .fullScreenAuxiliary]
+    p.isReleasedWhenClosed = false
+    return p
+}
+
+// Flash overlay: bottom-right corner of the visible screen area, inset 20 pt.
+func overlayRect(_ w: CGFloat, _ h: CGFloat) -> NSRect {
+    let f = badgeScreenFrame()
+    return clampToVisible(NSRect(x: f.maxX - 20 - w, y: f.minY + 20, width: w, height: h))
+}
+
+// Flash overlays: stay inside the visible area, clear of the Dock and menu bar.
+func clampToVisible(_ r: NSRect) -> NSRect {
+    let f = badgeScreenFrame()
+    var o = r
+    o.origin.x = min(max(o.origin.x, f.minX), max(f.minX, f.maxX - o.width))
+    o.origin.y = min(max(o.origin.y, f.minY), max(f.minY, f.maxY - o.height))
+    return o
+}
+
+// Scales a fixed-size overlay view (drawn at 340x300) to the overlay size setting.
+func scaledOverlay(_ view: NSView) -> NSView {
+    let base = view.frame.size
+    let f = badgeScreenFrame()
+    var scale = CGFloat(Settings.shared.overlayScale)
+    scale = min(scale, f.height * 0.8 / base.height, (f.width - 8) / base.width)
+    if abs(scale - 1) < 0.001 { return view }
+    view.bounds = NSRect(origin: .zero, size: base)
+    let holder = NSView(frame: NSRect(x: 0, y: 0, width: base.width * scale, height: base.height * scale))
+    view.frame = holder.bounds
+    view.autoresizingMask = [.width, .height]
+    holder.addSubview(view)
+    return holder
+}
+
+func centeredRect(_ w: CGFloat, _ h: CGFloat) -> NSRect {
+    let f = (NSScreen.main ?? NSScreen.screens[0]).frame
+    return NSRect(x: f.midX - w / 2, y: f.midY - h / 2, width: w, height: h)
+}
+
+func pngData(_ view: NSView) -> Data? {
+    guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+    view.cacheDisplay(in: view.bounds, to: rep)
+    return rep.representation(using: .png, properties: [:])
+}
+
+// Grok Bot app logo: green + VOICE ON, red + VOICE OFF. Same layout as showGrokState() in the live init.lua.
+final class BotLogoView: NSView {
+    var on = true
+    override var isFlipped: Bool { true }
+
+    static func logo(on: Bool) -> NSImage? {
+        let name = on ? "grok-logo-green" : "grok-logo-red"
+        guard let url = Bundle.main.url(forResource: name, withExtension: "png") else { return nil }
+        return NSImage(contentsOf: url)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let w = bounds.width
+        let col = on ? GREEN : RED
+        NSColor.black.withAlphaComponent(0.82).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 28, yRadius: 28).fill()
+        if let img = BotLogoView.logo(on: on) {
+            let box = NSRect(x: (w - 180) / 2, y: 26, width: 180, height: 180)
+            let size = img.size
+            var dest = box
+            if size.width > 0 && size.height > 0 {
+                let scale = min(box.width / size.width, box.height / size.height)
+                let dw = size.width * scale, dh = size.height * scale
+                dest = NSRect(x: box.midX - dw / 2, y: box.midY - dh / 2, width: dw, height: dh)
+            }
+            img.draw(in: dest, from: .zero, operation: .sourceOver, fraction: 1,
+                     respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high])
+        }
+        let style = NSMutableParagraphStyle(); style.alignment = .center
+        let text = NSAttributedString(string: on ? "VOICE ON" : "VOICE OFF", attributes: [
+            .font: NSFont.boldSystemFont(ofSize: 40), .foregroundColor: col, .paragraphStyle: style])
+        text.draw(in: NSRect(x: 0, y: 222, width: w, height: 60))
+    }
+}
+
+// F5 mic overlay, laid out like the F4 VOICE ON/OFF overlay (BotLogoView): 340x300 dark panel,
+// Grok face 180x180 on top, bold 40 pt text below.
+// LIVE and PUSH TO TALK: green face, green text. MUTED: red face, red text.
+final class MicOverlayView: NSView {
+    var muted = false
+    var sublabel: String? = nil
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let w = bounds.width
+        let col = muted ? RED : GREEN
+        NSColor.black.withAlphaComponent(0.82).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 28, yRadius: 28).fill()
+        if let img = BotLogoView.logo(on: !muted) {
+            let box = NSRect(x: (w - 180) / 2, y: 26, width: 180, height: 180)
+            let size = img.size
+            var dest = box
+            if size.width > 0 && size.height > 0 {
+                let scale = min(box.width / size.width, box.height / size.height)
+                let dw = size.width * scale, dh = size.height * scale
+                dest = NSRect(x: box.midX - dw / 2, y: box.midY - dh / 2, width: dw, height: dh)
+            }
+            img.draw(in: dest, from: .zero, operation: .sourceOver, fraction: 1,
+                     respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high])
+        }
+        let style = NSMutableParagraphStyle(); style.alignment = .center
+        let label = muted ? "MUTED" : (sublabel ?? "LIVE")
+        NSAttributedString(string: label, attributes: [
+            .font: NSFont.boldSystemFont(ofSize: 40), .foregroundColor: col, .paragraphStyle: style])
+            .draw(in: NSRect(x: 0, y: 222, width: w, height: 60))
+    }
+}
+
+final class Overlay {
+    var panel: NSPanel?
+    var hideWork: DispatchWorkItem?
+
+    static weak var current: Overlay?
+
+    static func repositionCurrent() { current?.reposition() }
+
+    func reposition() {
+        guard let p = panel, p.isVisible, let v = p.contentView else { return }
+        p.setFrame(overlayRect(v.frame.width, v.frame.height), display: true)
+    }
+
+    private func present(_ raw: NSView, fade: Bool, after: TimeInterval?) {
+        Overlay.current = self
+        hideWork?.cancel()
+        panel?.orderOut(nil)
+        let view = scaledOverlay(raw)
+        let p = makeOverlayPanel(overlayRect(view.frame.width, view.frame.height))
+        p.contentView = view
+        p.alphaValue = 1
+        p.orderFrontRegardless()
+        panel = p
+        guard let after else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, let p = self.panel else { return }
+            if fade {
+                NSAnimationContext.runAnimationGroup({ ctx in ctx.duration = 0.3; p.animator().alphaValue = 0 },
+                                                     completionHandler: { p.orderOut(nil) })
+            } else {
+                p.orderOut(nil)
+            }
+        }
+        hideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + after, execute: work)
+    }
+
+    func showGrok(on: Bool) {
+        guard Settings.shared.overlaysEnabled else { hide(); return }
+        let v = BotLogoView(frame: NSRect(x: 0, y: 0, width: 340, height: 300))
+        v.on = on
+        present(v, fade: false, after: OVERLAY_SECONDS)
+    }
+
+    func showMic(muted: Bool, sublabel: String? = nil, sticky: Bool = false, seconds: TimeInterval = MIC_OVERLAY_SECONDS) {
+        guard Settings.shared.overlaysEnabled else { hide(); return }
+        let v = MicOverlayView(frame: NSRect(x: 0, y: 0, width: 340, height: 300))
+        v.muted = muted
+        v.sublabel = sublabel
+        present(v, fade: true, after: sticky ? nil : seconds)
+    }
+
+    func hide() {
+        hideWork?.cancel()
+        panel?.orderOut(nil)
+    }
+}
+
+
+// MARK: - Grok Live badge
+
+// Small round badge: Grok face inside a circle, green when the mic is live, red when muted.
+final class LiveBadgeView: NSView {
+    var muted = false
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let d = min(bounds.width, bounds.height)
+        let col = muted ? RED : GREEN
+        let ring = max(2, d * 0.09)
+        let outer = NSRect(x: (bounds.width - d) / 2, y: (bounds.height - d) / 2, width: d, height: d).insetBy(dx: ring / 2, dy: ring / 2)
+        NSColor.black.withAlphaComponent(0.85).setFill()
+        NSBezierPath(ovalIn: outer).fill()
+        col.withAlphaComponent(0.22).setFill()
+        NSBezierPath(ovalIn: outer).fill()
+        col.setStroke()
+        let path = NSBezierPath(ovalIn: outer)
+        path.lineWidth = ring
+        path.stroke()
+        if let img = BotLogoView.logo(on: !muted) {
+            let inset = d * 0.2
+            let box = outer.insetBy(dx: inset, dy: inset)
+            let size = img.size
+            var dest = box
+            if size.width > 0 && size.height > 0 {
+                let sc = min(box.width / size.width, box.height / size.height)
+                let dw = size.width * sc, dh = size.height * sc
+                dest = NSRect(x: box.midX - dw / 2, y: box.midY - dh / 2, width: dw, height: dh)
+            }
+            img.draw(in: dest, from: .zero, operation: .sourceOver, fraction: 1,
+                     respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high])
+        }
+    }
+
+    func png(size: CGFloat) -> Data? {
+        frame = NSRect(x: 0, y: 0, width: size, height: size)
+        return pngData(self)
+    }
+}
+
+enum CallState { case none, live, muted }
+
+// Menu-bar item. During a call: the badge's round Grok face (green live, red muted) plus the word
+// "live" or "muted" in the same color, drawn into one image so the menu bar keeps the colors.
+// No call: the normal Hey Grok app icon, no word.
+func menuBarCallImage(muted: Bool) -> NSImage {
+    let face: CGFloat = 18
+    let word = muted ? "muted" : "live"
+    let col = muted ? RED : GREEN
+    let font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+    let str = NSAttributedString(string: word, attributes: [.font: font, .foregroundColor: col])
+    let sz = str.size()
+    let w = face + 4 + ceil(sz.width) + 1
+    let img = NSImage(size: NSSize(width: w, height: face), flipped: false) { r in
+        let v = LiveBadgeView(frame: NSRect(x: 0, y: 0, width: face, height: face))
+        v.muted = muted
+        if let d = pngData(v), let faceImg = NSImage(data: d) {
+            faceImg.draw(in: NSRect(x: 0, y: 0, width: face, height: face))
+        }
+        str.draw(at: NSPoint(x: face + 4, y: (r.height - sz.height) / 2))
+        return true
+    }
+    img.isTemplate = false
+    return img
+}
+
+func menuBarIdleImage() -> NSImage? {
+    guard let icon = bundledImage("AppIconSource") else { return nil }
+    let img = NSImage(size: NSSize(width: 18, height: 18))
+    img.lockFocus()
+    icon.draw(in: NSRect(x: 0, y: 0, width: 18, height: 18), from: .zero, operation: .sourceOver, fraction: 1)
+    img.unlockFocus()
+    img.isTemplate = false
+    return img
+}
+
+func setMenuBarTitle(_ button: NSStatusBarButton?, state: CallState) {
+    guard let button else { return }
+    button.title = ""
+    switch state {
+    case .live: button.image = menuBarCallImage(muted: false)
+    case .muted: button.image = menuBarCallImage(muted: true)
+    case .none:
+        if let i = menuBarIdleImage() { button.image = i } else { button.title = "GV" }
+    }
+    button.imagePosition = .imageOnly
+    button.setAccessibilityLabel(state == .none ? "Hey Grok" : (state == .muted ? "Hey Grok, muted" : "Hey Grok, live"))
+}
+
+// Reads Grok's call state without pressing anything: "Hang up" present = call active;
+// mute toggle labelled "Unmute" = mic muted, "Mute" = live.
+func readCallState() -> CallState {
+    guard grokBotApp() != nil else { return .none }
+    guard findVoiceButton()?.label == "Hang up" else { return .none }
+    if let (st, _) = readGrokMic(), st == .muted { return .muted }
+    return .live
+}
+
+final class LiveBadge {
+    static let shared = LiveBadge()
+    var timer: Timer?
+    var state: CallState = .none
+    weak var statusButton: NSStatusBarButton?
+    var lastMenuState: CallState = .none
+    var menuNeedsRefresh = true
+
+    func start() {
+        timer?.invalidate()
+        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.poll() }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+        poll()
+    }
+
+    func poll() {
+        // Only walk Grok's tree while Grok Bot is running; read-only.
+        apply(grokBotApp() == nil ? .none : readCallState())
+    }
+
+    func refreshSoon() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.poll() }
+    }
+
+    func apply(_ s: CallState) {
+        state = s
+        let label = s == .muted ? "Muted" : "Grok Live"
+        statusButton?.toolTip = s == .none ? "Hey Grok" : label
+        if let b = statusButton, s != lastMenuState || b.image == nil || menuNeedsRefresh {
+            lastMenuState = s
+            menuNeedsRefresh = false
+            setMenuBarTitle(b, state: s)
+        }
+        WakeWord.shared.update()
+    }
+
+}
+
+// MARK: - Grok Bot accessibility
+
+func grokBotApp() -> NSRunningApplication? {
+    NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == "com.anysphere.sand" && !$0.isTerminated }
+        ?? NSWorkspace.shared.runningApplications.first { $0.localizedName == "Grok Bot" && !$0.isTerminated }
+}
+
+func axString(_ el: AXUIElement, _ attr: String) -> String? {
+    var v: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(el, attr as CFString, &v) == .success, let v else { return nil }
+    return v as? String
+}
+
+func axChildren(_ el: AXUIElement) -> [AXUIElement] {
+    var v: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &v) == .success, let arr = v as? [AXUIElement] else { return [] }
+    return arr
+}
+
+func axWindows(_ appEl: AXUIElement) -> [AXUIElement] {
+    var v: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &v) == .success, let arr = v as? [AXUIElement] else { return [] }
+    return arr
+}
+
+func axBool(_ el: AXUIElement, _ attr: String) -> Bool {
+    var v: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(el, attr as CFString, &v) == .success, let n = v as? Bool else { return false }
+    return n
+}
+
+func grokRoot() -> AXUIElement? {
+    guard let app = grokBotApp() else { return nil }
+    let root = AXUIElementCreateApplication(app.processIdentifier)
+    AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    return root
+}
+
+// Bring Grok Bot forward: launch if needed, unhide, unminimize its windows, activate it.
+func bringGrokForward() -> Bool {
+    if DRY { log("  (dry) would bring Grok Bot forward"); return grokBotApp() != nil }
+    if let app = grokBotApp() {
+        if app.isHidden { app.unhide() }
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        for w in axWindows(root) where axBool(w, kAXMinimizedAttribute as String) {
+            AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        }
+        app.activate(options: [.activateAllWindows])
+        return true
+    }
+    guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.anysphere.sand")
+            ?? (FileManager.default.fileExists(atPath: "/Applications/Grok Bot.app") ? URL(fileURLWithPath: "/Applications/Grok Bot.app") : nil) else {
+        log("  Grok Bot.app not found"); return false
+    }
+    let cfg = NSWorkspace.OpenConfiguration()
+    cfg.activates = true
+    NSWorkspace.shared.openApplication(at: url, configuration: cfg) { _, err in
+        if let err { log("  launch failed: \(err.localizedDescription)") }
+    }
+    return false
+}
+
+func minimizeGrokWindows() {
+    if DRY { log("  (dry) would minimize Grok Bot"); return }
+    guard let root = grokRoot() else { return }
+    var n = 0
+    for w in axWindows(root) where !axBool(w, kAXMinimizedAttribute as String) {
+        if AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success { n += 1 }
+    }
+    log("  minimized Grok Bot windows: \(n)")
+}
+
+struct ButtonHit { let el: AXUIElement; let label: String }
+
+// Only these two exact button names are ever pressed. "Hang up" wins over "Start voice chat".
+func findVoiceButton() -> ButtonHit? {
+    guard let root = grokRoot() else { return nil }
+    var hang: AXUIElement?, start: AXUIElement?
+    var n = 0
+    func walk(_ el: AXUIElement, _ depth: Int) {
+        if hang != nil || depth > 40 || n > 4000 { return }
+        n += 1
+        if axString(el, kAXRoleAttribute) == kAXButtonRole {
+            let desc = axString(el, kAXDescriptionAttribute)
+            let title = axString(el, kAXTitleAttribute)
+            if desc == "Hang up" || title == "Hang up" { hang = el; return }
+            if (desc == "Start voice chat" || title == "Start voice chat") && start == nil { start = el }
+        }
+        for c in axChildren(el) { walk(c, depth + 1) }
+    }
+    walk(root, 0)
+    if let hang { return ButtonHit(el: hang, label: "Hang up") }
+    if let start { return ButtonHit(el: start, label: "Start voice chat") }
+    return nil
+}
+
+func press(_ el: AXUIElement) {
+    if DRY { log("  (dry) not pressed"); return }
+    let r = AXUIElementPerformAction(el, kAXPressAction as CFString)
+    if r != .success { log("  AXPress failed: \(r.rawValue)") }
+}
+
+
+// MARK: - Grok mic state (Accessibility)
+
+func grokIsFrontmost() -> Bool {
+    NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.anysphere.sand"
+}
+
+// F4/F5 always act while Grok Bot or Hey Grok (including its Settings window) is the front app.
+func grokOrHeyGrokIsFrontmost() -> Bool {
+    let id = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+    return id == "com.anysphere.sand" || id == "com.dreyhicks.grokvoice"
+}
+
+func frontmostID() -> String {
+    NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "unknown"
+}
+
+struct MuteHit { let el: AXUIElement; let label: String; let value: String; let role: String }
+
+// Grok Bot's in-call mic toggle: an AXCheckBox (toggle button) labelled "Mute" while the mic is live
+// and "Unmute" while it is muted. Only exact labels match.
+func findMuteToggle() -> MuteHit? {
+    guard let root = grokRoot() else { return nil }
+    var found: MuteHit?
+    var n = 0
+    func walk(_ el: AXUIElement, _ depth: Int) {
+        if found != nil || depth > 40 || n > 4000 { return }
+        n += 1
+        let role = axString(el, kAXRoleAttribute) ?? ""
+        if role == kAXCheckBoxRole || role == kAXButtonRole {
+            let desc = (axString(el, kAXDescriptionAttribute) ?? "").trimmingCharacters(in: .whitespaces)
+            let title = (axString(el, kAXTitleAttribute) ?? "").trimmingCharacters(in: .whitespaces)
+            let label = ["Mute", "Unmute"].contains(desc) ? desc : (["Mute", "Unmute"].contains(title) ? title : "")
+            if !label.isEmpty {
+                var v: CFTypeRef?
+                var vs = ""
+                if AXUIElementCopyAttributeValue(el, kAXValueAttribute as CFString, &v) == .success, let v { vs = "\(v)" }
+                found = MuteHit(el: el, label: label, value: vs, role: role)
+                return
+            }
+        }
+        for c in axChildren(el) { walk(c, depth + 1) }
+    }
+    walk(root, 0)
+    return found
+}
+
+enum GrokMicState { case live, muted }
+
+// Reads Grok's mic state from the toggle's label: "Mute" = live (pressing it mutes), "Unmute" = muted.
+func readGrokMic() -> (GrokMicState, MuteHit)? {
+    guard let hit = findMuteToggle() else { return nil }
+    return (hit.label == "Unmute" ? .muted : .live, hit)
+}
+
+func describeMic(_ r: (GrokMicState, MuteHit)?) -> String {
+    guard let (st, hit) = r else { return grokBotApp() == nil ? "no mute button (Grok Bot not running)" : "no mute button found" }
+    return "\(st == .muted ? "muted" : "live") (button \"\(hit.label)\", \(hit.role), value=\(hit.value))"
+}
+
+// MARK: - F4 action
+
+let overlay = Overlay()
+
+var f4WasFront = true
+var f4PressTime = Date()
+var f4FoundLogged = false
+var f4InProgress = false   // true from an F4 press until its result is confirmed
+var f4ColdLaunch = false
+func msSinceF4() -> String { String(format: "%.0f ms", Date().timeIntervalSince(f4PressTime) * 1000) }
+
+func startGrokVoice() {
+    let running = grokBotApp() != nil
+    f4ColdLaunch = !running
+    f4InProgress = true
+    f4WasFront = running && grokIsFrontmost()
+    f4PressTime = Date()
+    f4FoundLogged = false
+    log("F4 pressed" + (running ? "" : " (Grok Bot not running, launching)") + (f4WasFront ? "" : " (Grok was not in front)") + (DRY ? " (dry)" : ""))
+    // F4 works from anywhere: bring Grok Bot forward (launch if needed, unhide, unminimize, activate), then act.
+    _ = bringGrokForward()
+    waitForVoiceButton(deadline: Date().addingTimeInterval(running ? 3.0 : 20.0), firstDelay: 0)   // poll right away, every 50 ms
+}
+
+func buttonEnabled(_ el: AXUIElement) -> Bool {
+    var v: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(el, kAXEnabledAttribute as CFString, &v) == .success, let v else { return true }
+    return (v as? Bool) ?? true
+}
+
+// Wait until Grok's window shows "Hang up" or "Start voice chat" (after a launch this can take a few seconds),
+// Grok is frontmost, and the button is enabled.
+func waitForVoiceButton(deadline: Date, firstDelay: Double) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + firstDelay) {
+        let hit = findVoiceButton()
+        let ready = hit != nil && (DRY || (grokIsFrontmost() && buttonEnabled(hit!.el)))
+        guard ready, let hit else {
+            if Date() < deadline { waitForVoiceButton(deadline: deadline, firstDelay: 0.05); return }
+            guard let hit else {
+                f4InProgress = false
+                log("  target: none found, doing nothing" + (grokBotApp() == nil ? " (Grok Bot not running)" : "") + (DRY ? " (dry)" : ""))
+                return
+            }
+            log("  Grok not frontmost or button not enabled yet, pressing anyway")
+            settleThenPress(hit)
+            return
+        }
+        if !f4FoundLogged {
+            f4FoundLogged = true
+            log("  button found: \(hit.label) at " + msSinceF4() + " after F4")
+        }
+        settleThenPress(hit)
+    }
+}
+
+func settleThenPress(_ hit: ButtonHit) {
+    let settle = f4WasFront ? 0.0 : 0.2
+    DispatchQueue.main.asyncAfter(deadline: .now() + settle) {
+        // Re-read right before pressing.
+        var h = findVoiceButton() ?? hit
+        if f4ColdLaunch && h.label == "Hang up" {
+            log("  cold launch shows Hang up already, not pressing")
+            overlay.showGrok(on: true)
+            f4InProgress = false
+            return
+        }
+        if !f4WasFront && !Settings.shared.startVoiceWhenF4Opens {
+            log("  Grok brought forward; \"Start voice when F4 opens Grok\" is off, not pressing")
+            f4InProgress = false
+            LiveBadge.shared.refreshSoon()
+            return
+        }
+        let turningOn = h.label == "Start voice chat"
+        log("  target: \(h.label) -> \(turningOn ? "VOICE ON" : "VOICE OFF")" + (DRY ? " (dry)" : ""))
+        if turningOn { unmuteMicIfMuted() }
+        press(h.el)
+        log("  pressed \"\(h.label)\" at " + msSinceF4() + " after F4" + (settle > 0 ? " (after 200 ms settle)" : ""))
+        if DRY {
+            overlay.showGrok(on: turningOn)
+            f4InProgress = false
+            return
+        }
+        verifyVoice(turningOn: turningOn, retried: false, deadline: Date().addingTimeInterval(1.5))
+    }
+}
+
+// After pressing, poll for the opposite button. Turning on: wait for "Hang up". Hanging up: wait for "Start voice chat".
+func verifyVoice(turningOn: Bool, retried: Bool, deadline: Date) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+        let label = findVoiceButton()?.label
+        let done = turningOn ? (label == "Hang up") : (label == "Start voice chat")
+        if !done && Date() < deadline {
+            verifyVoice(turningOn: turningOn, retried: retried, deadline: deadline)
+            return
+        }
+        if !done && !retried {
+            // Only press again if the button still shows the state we meant to change.
+            if let again = findVoiceButton(), again.label == (turningOn ? "Start voice chat" : "Hang up") {
+                log("  retry: \(turningOn ? "voice did not start" : "voice did not end"), pressing \"\(again.label)\" again")
+                press(again.el)
+                verifyVoice(turningOn: turningOn, retried: true, deadline: Date().addingTimeInterval(1.5))
+                return
+            }
+        }
+        // Overlay from the state actually read.
+        let finalLabel = findVoiceButton()?.label
+        let on: Bool
+        if finalLabel == "Hang up" { on = true }
+        else if finalLabel == "Start voice chat" { on = false }
+        else { on = turningOn && done }
+        log("  confirmed at " + msSinceF4() + " after F4")
+        log("  result: \(finalLabel ?? "no voice button") -> \(on ? "VOICE ON" : "VOICE OFF")" + (done ? "" : " (not confirmed)"))
+        overlay.showGrok(on: on)
+        f4InProgress = false
+        LiveBadge.shared.refreshSoon()
+        if !on && !turningOn && Settings.shared.minimizeAfterHangUp {
+            DispatchQueue.main.asyncAfter(deadline: .now() + MINIMIZE_DELAY) { minimizeGrokWindows() }
+        }
+    }
+}
+
+var lastGrokTap = Date.distantPast
+
+func onGrokKey() {
+    guard Settings.shared.f4Enabled else { return }
+    if f4InProgress { log("F4 ignored (previous F4 still in progress)"); return }
+    let now = Date()
+    if now.timeIntervalSince(lastGrokTap) < REPEAT_WINDOW {
+        log("repeat press ignored")
+        return
+    }
+    lastGrokTap = now
+    startGrokVoice()
+}
+
+// MARK: - F5 mic (tap = toggle mute, hold = push-to-talk), same logic as Hammerspoon onPress/onRelease
+
+final class MicKey {
+    static let shared = MicKey()
+    var pressTime = Date()
+    var wasMuted = false
+    var active = false          // this press was accepted (call active, state read)
+    var holdWork: DispatchWorkItem?
+    var down = false
+    var busyUntil = Date.distantPast   // ignore new presses until Grok's button has caught up
+
+    func pressToggle(_ why: String) {
+        guard let hit = findMuteToggle() else { log("  \(why): mute button gone, nothing pressed"); return }
+        if DRY { log("  (dry) would press \"\(hit.label)\""); return }
+        let r = AXUIElementPerformAction(hit.el, kAXPressAction as CFString)
+        log("  \(why): pressed \"\(hit.label)\"" + (r == .success ? "" : " (AXPress failed \(r.rawValue))"))
+    }
+
+    func onPress() {
+        guard Settings.shared.f5Enabled else { return }
+        if down { return }   // ignore key repeats
+        if Date() < busyUntil { log("F5 pressed too soon after last change, ignored"); return }
+        down = true
+        active = false
+        guard let (state, _) = readGrokMic() else {
+            log("F5 pressed: " + describeMic(nil) + ", doing nothing")
+            return
+        }
+        active = true
+        pressTime = Date()
+        wasMuted = state == .muted
+        log("F5 pressed (front app \(frontmostID())): Grok mic is " + describeMic(readGrokMic()))
+        if wasMuted {
+            pressToggle("unmute")
+            LiveBadge.shared.apply(.live)
+            busyUntil = Date().addingTimeInterval(0.25)
+            overlay.showMic(muted: false)
+            LiveBadge.shared.refreshSoon()
+            holdWork?.cancel()
+            if Settings.shared.pttEnabled {
+                let w = DispatchWorkItem { overlay.showMic(muted: false, sublabel: "PUSH TO TALK", sticky: true) }
+                holdWork = w
+                DispatchQueue.main.asyncAfter(deadline: .now() + PTT_HOLD, execute: w)
+            }
+        }
+    }
+
+    // Menu-bar click during a call: one toggle, from any app, without bringing Grok forward.
+    func clickToggle() {
+        if Date() < busyUntil { log("menu-bar click too soon after last change, ignored"); return }
+        guard let (st, _) = readGrokMic() else { log("menu-bar click: " + describeMic(nil) + ", nothing pressed"); return }
+        log("menu-bar click (front app \(frontmostID())): Grok mic is " + describeMic(readGrokMic()))
+        pressToggle(st == .muted ? "unmute" : "mute")
+        LiveBadge.shared.apply(st == .muted ? .live : .muted)
+        busyUntil = Date().addingTimeInterval(0.4)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            let after = readGrokMic()
+            let muted = after.map { $0.0 == .muted } ?? true
+            overlay.showMic(muted: muted)
+            log("menu-bar click: Grok mic now " + describeMic(after))
+            LiveBadge.shared.refreshSoon()
+        }
+    }
+
+    func onRelease() {
+        guard down else { return }
+        down = false
+        holdWork?.cancel(); holdWork = nil
+        guard active else { return }
+        active = false
+        guard Settings.shared.f5Enabled else { return }
+        let held = Date().timeIntervalSince(pressTime)
+        if wasMuted && (held < PTT_HOLD || !Settings.shared.pttEnabled) {
+            log("F5 tap: stays live; Grok mic is " + describeMic(readGrokMic()))
+            LiveBadge.shared.refreshSoon()
+            return
+        }
+        // Tap while live, or end of push-to-talk: mute, based on the state read now.
+        let now = readGrokMic()
+        if let (st, _) = now, st == .live {
+            pressToggle("mute")
+            LiveBadge.shared.apply(.muted)
+        } else {
+            log("  mute: Grok mic is " + describeMic(now) + ", not pressing")
+        }
+        let endOfPTT = wasMuted && held >= PTT_HOLD && Settings.shared.pttEnabled
+        busyUntil = Date().addingTimeInterval(0.4)
+        // Read Grok's button again and drive the overlay and log from what it really shows.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            let after = readGrokMic()
+            let muted = after.map { $0.0 == .muted } ?? true
+            overlay.showMic(muted: muted, seconds: muted && endOfPTT ? PTT_RELEASE_SECONDS : MIC_OVERLAY_SECONDS)
+            log("F5 released" + (endOfPTT ? " (end of push-to-talk)" : "") + "; Grok mic now " + describeMic(after))
+            LiveBadge.shared.refreshSoon()
+        }
+    }
+}
+
+// MARK: - Raw key capture (no Karabiner needed)
+
+// Catches the physical F4 (Spotlight/search) and F5 (dictation/mic) keys with a HID-level event tap,
+// runs the same F4/F5 actions, and swallows the events so Spotlight and Dictation don't also open.
+// Codes: Spotlight key = keyCode 177, Dictation key = keyCode 176 (sent when the F-keys act as media keys);
+// plain F4 = 118, F5 = 96 (sent when "Use F1, F2, etc. keys as standard function keys" is on, captured only
+// without Fn/Cmd/Ctrl/Opt/Shift so Fn+F4 and Fn+F5 stay normal). System-defined media-key events are logged
+// so any other code the keyboard sends shows up in the log.
+let KEY_SPOTLIGHT: Int64 = 177
+let KEY_DICTATION: Int64 = 176
+let KEY_F4: Int64 = 118
+let KEY_F5: Int64 = 96
+
+var keyTapPort: CFMachPort?
+var keyTapSeen = Set<String>()
+var f5Swallowing = false
+
+func logRawKeyOnce(_ msg: String) {
+    if keyTapSeen.insert(msg).inserted { log("raw key seen: " + msg) }
+}
+
+enum RawKey { case f4, f5 }
+
+func classifyKey(_ type: CGEventType, _ e: CGEvent) -> RawKey? {
+    guard type == .keyDown || type == .keyUp else { return nil }
+    let code = e.getIntegerValueField(.keyboardEventKeycode)
+    let f = e.flags
+    if code == KEY_SPOTLIGHT { return .f4 }
+    if code == KEY_DICTATION { return .f5 }
+    let mods: CGEventFlags = [.maskSecondaryFn, .maskCommand, .maskControl, .maskAlternate, .maskShift]
+    if code == KEY_F4 && f.intersection(mods).isEmpty { return .f4 }
+    if code == KEY_F5 && f.intersection(mods).isEmpty { return .f5 }
+    return nil
+}
+
+let keyTapCallback: CGEventTapCallBack = { _, type, event, _ in
+    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+        if let p = keyTapPort { CGEvent.tapEnable(tap: p, enable: true) }
+        log("key tap re-enabled after \(type == .tapDisabledByTimeout ? "timeout" : "user input")")
+        return Unmanaged.passUnretained(event)
+    }
+    if type.rawValue == 14 {   // NSSystemDefined (media keys): log only, never swallow
+        if let ns = NSEvent(cgEvent: event), ns.subtype.rawValue == 8 {
+            let data1 = ns.data1
+            let keyType = (data1 & 0xFFFF0000) >> 16
+            let down = ((data1 & 0xFF00) >> 8) == 0x0A
+            logRawKeyOnce("system-defined keyType=\(keyType)" + (down ? " down" : " up"))
+        }
+        return Unmanaged.passUnretained(event)
+    }
+    let code = event.getIntegerValueField(.keyboardEventKeycode)
+    if code >= 128 || code == KEY_F4 || code == KEY_F5 {
+        logRawKeyOnce("keyCode=\(code) \(type == .keyDown ? "down" : "up") flags=0x\(String(event.flags.rawValue, radix: 16))")
+    }
+    guard let k = classifyKey(type, event) else { return Unmanaged.passUnretained(event) }
+    // F4/F5 always act while Grok Bot or Hey Grok is in front. In any other app they act only when
+    // "Allow F4 & F5 in other apps" is on; otherwise raw F4/F5 go to that app untouched
+    // (F18 / Cmd+Shift+0 fallbacks still work everywhere).
+    if !Settings.shared.useF4F5PrimaryHotkeys && !grokOrHeyGrokIsFrontmost() {
+        f5Swallowing = false
+        return Unmanaged.passUnretained(event)
+    }
+    let isDown = type == .keyDown
+    let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+    switch k {
+    case .f4:
+        guard Settings.shared.f4Enabled else { return Unmanaged.passUnretained(event) }
+        if isDown && !isRepeat { DispatchQueue.main.async { log("F4 key (raw keyCode \(code))"); onGrokKey() } }
+    case .f5:
+        guard Settings.shared.f5Enabled else { return Unmanaged.passUnretained(event) }
+        if isDown {
+            if !isRepeat {
+                // No active Grok call: let F5 through (Dictation etc.).
+                f5Swallowing = LiveBadge.shared.state != .none
+                if !f5Swallowing { log("F5 key down (raw keyCode \(code)): no Grok call, passed through"); return Unmanaged.passUnretained(event) }
+                DispatchQueue.main.async { log("F5 key down (raw keyCode \(code))"); MicKey.shared.onPress() }
+            } else if !f5Swallowing { return Unmanaged.passUnretained(event) }
+        } else {
+            if !f5Swallowing { return Unmanaged.passUnretained(event) }
+            DispatchQueue.main.async { MicKey.shared.onRelease() }
+        }
+    }
+    return nil   // swallow: no Spotlight, no Dictation
+}
+
+enum KeyTap {
+    static var on: Bool { keyTapPort.map { CGEvent.tapIsEnabled(tap: $0) } ?? false }
+
+    static func start() {
+        guard keyTapPort == nil else { return }
+        let listen = CGPreflightListenEventAccess()
+        let mask: CGEventMask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue) | (1 << 14)
+        guard let port = CGEvent.tapCreate(tap: .cghidEventTap, place: .headInsertEventTap, options: .defaultTap,
+                                           eventsOfInterest: mask, callback: keyTapCallback, userInfo: nil) else {
+            log("event tap NOT on (tapCreate failed; inputMonitoring=\(listen ? "granted" : "NOT granted"), accessibility=\(AXIsProcessTrusted() ? "granted" : "NOT granted"))")
+            if !listen { _ = CGRequestListenEventAccess() }
+            // Try again in a few seconds in case a permission was just granted.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { start() }
+            return
+        }
+        keyTapPort = port
+        let src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), src, .commonModes)
+        CGEvent.tapEnable(tap: port, enable: true)
+        log("event tap on (raw F4 = keyCode 177/118, F5 = keyCode 176/96; inputMonitoring=\(listen ? "granted" : "not needed/NOT granted"))")
+    }
+}
+
+// MARK: - Hotkeys
+
+final class Hotkeys {
+    static let shared = Hotkeys()
+    var f18: EventHotKeyRef?
+    var f5combo: EventHotKeyRef?
+    var handlerInstalled = false
+
+    func installHandler() {
+        guard !handlerInstalled else { return }
+        var specs = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
+                     EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))]
+        let handler: EventHandlerUPP = { _, event, _ in
+            guard let event else { return noErr }
+            var hkID = EventHotKeyID()
+            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                              nil, MemoryLayout<EventHotKeyID>.size, nil, &hkID)
+            let released = GetEventKind(event) == UInt32(kEventHotKeyReleased)
+            let id = hkID.id
+            DispatchQueue.main.async {
+                switch id {
+                case 1: if !released { onGrokKey() }
+                case 2: if released { MicKey.shared.onRelease() } else { MicKey.shared.onPress() }
+                default: break
+                }
+            }
+            return noErr
+        }
+        InstallEventHandler(GetApplicationEventTarget(), handler, 2, &specs, nil, nil)
+        handlerInstalled = true
+    }
+
+    // Register or unregister to match the settings, live.
+    func apply() {
+        guard handlerInstalled else { return }
+        let sig = OSType(0x47525643) // 'GRVC'
+        if Settings.shared.f4Enabled && f18 == nil {
+            let st = RegisterEventHotKey(UInt32(kVK_F18), 0, EventHotKeyID(signature: sig, id: 1), GetApplicationEventTarget(), 0, &f18)
+            log(st == noErr ? "F4 (F18) hotkey on" : "could not register F18 hotkey: \(st)")
+        } else if !Settings.shared.f4Enabled, let r = f18 {
+            UnregisterEventHotKey(r); f18 = nil; log("F4 (F18) hotkey off")
+        }
+        if Settings.shared.f5Enabled && f5combo == nil {
+            let mods = UInt32(cmdKey | shiftKey)
+            let st = RegisterEventHotKey(UInt32(kVK_ANSI_0), mods, EventHotKeyID(signature: sig, id: 2), GetApplicationEventTarget(), 0, &f5combo)
+            log(st == noErr ? "F5 (Cmd+Shift+0) hotkey on" : "could not register Cmd+Shift+0 hotkey: \(st)")
+        } else if !Settings.shared.f5Enabled, let r = f5combo {
+            UnregisterEventHotKey(r); f5combo = nil; log("F5 (Cmd+Shift+0) hotkey off")
+        }
+    }
+}
+
+// MARK: - Look and feel
+
+enum UI {
+    static let bg = Color(red: 0.09, green: 0.09, blue: 0.10)
+    static let card = Color.white.opacity(0.055)
+    static let cardStroke = Color.white.opacity(0.08)
+    static let secondary = Color.white.opacity(0.58)
+    static let tertiary = Color.white.opacity(0.40)
+    static let accent = Color(red: 0.36, green: 0.55, blue: 0.98)
+    static let green = Color(red: 0.13, green: 0.77, blue: 0.37)
+    static let red = Color(red: 0.90, green: 0.20, blue: 0.20)
+    static let pad: CGFloat = 20
+}
+
+func bundledImage(_ name: String) -> NSImage? {
+    guard let url = Bundle.main.url(forResource: name, withExtension: "png") else { return nil }
+    return NSImage(contentsOf: url)
+}
+
+struct BundledImage: View {
+    let name: String
+    var body: some View {
+        if let img = bundledImage(name) {
+            Image(nsImage: img).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
+        } else {
+            Color.clear
+        }
+    }
+}
+
+struct IconBadge: View {
+    let symbol: String
+    var tint: Color = UI.accent
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 7, style: .continuous).fill(tint.opacity(0.18))
+            Image(systemName: symbol).font(.system(size: 13, weight: .semibold)).foregroundStyle(tint)
+        }
+        .frame(width: 28, height: 28)
+    }
+}
+
+struct Card<Content: View>: View {
+    @ViewBuilder var content: Content
+    var body: some View {
+        VStack(spacing: 0) { content }
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(UI.card))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(UI.cardStroke, lineWidth: 1))
+            .shadow(color: .black.opacity(0.25), radius: 8, y: 2)
+    }
+}
+
+
+// macOS-style switch drawn in SwiftUI, so it looks the same on screen and in snapshots.
+struct MacSwitchStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        let on = configuration.isOn
+        ZStack(alignment: on ? .trailing : .leading) {
+            Capsule().fill(on ? UI.accent : Color.white.opacity(0.18))
+                .overlay(Capsule().stroke(Color.white.opacity(on ? 0.0 : 0.08), lineWidth: 1))
+            Circle().fill(Color.white)
+                .shadow(color: .black.opacity(0.35), radius: 1.5, y: 1)
+                .padding(2)
+        }
+        .frame(width: 38, height: 22)
+        .contentShape(Capsule())
+        .onTapGesture { withAnimation(.easeInOut(duration: 0.15)) { configuration.isOn.toggle() } }
+        .accessibilityAddTraits(.isButton)
+    }
+}
+
+struct SettingRow: View {
+    let symbol: String
+    var tint: Color = UI.accent
+    let title: String
+    let detail: String
+    var status: String? = nil
+    var statusColor: Color = UI.secondary
+    var indented = false
+    var disabled = false
+    @Binding var isOn: Bool
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            if indented { Spacer().frame(width: 28) }
+            IconBadge(symbol: symbol, tint: tint)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                    Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+                    if let s = status {
+                        Text(s).font(.system(size: 11, weight: .medium)).foregroundStyle(statusColor)
+                            .padding(.horizontal, 6).padding(.vertical, 1)
+                            .background(Capsule().fill(statusColor.opacity(0.15)))
+                    }
+                }
+                Text(detail).font(.system(size: 11.5)).foregroundStyle(UI.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 16)
+            Toggle("", isOn: $isOn).toggleStyle(MacSwitchStyle()).labelsHidden()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .opacity(disabled ? 0.45 : 1)
+        .disabled(disabled)
+    }
+}
+
+struct RowDivider: View {
+    var inset: CGFloat = 56
+    var body: some View { Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1).padding(.leading, inset) }
+}
+
+struct CustomSlider: View {
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let step: Double
+    var body: some View {
+        GeometryReader { g in
+            let w = g.size.width
+            let frac = CGFloat((value - range.lowerBound) / (range.upperBound - range.lowerBound))
+            let knob: CGFloat = 16
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.15)).frame(height: 4)
+                Capsule().fill(UI.accent).frame(width: max(0, frac * (w - knob)) + knob / 2, height: 4)
+                Circle().fill(Color.white).frame(width: knob, height: knob)
+                    .shadow(color: .black.opacity(0.35), radius: 1.5, y: 1)
+                    .offset(x: frac * (w - knob))
+            }
+            .frame(height: g.size.height)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                let f = min(1, max(0, (v.location.x - knob / 2) / max(1, w - knob)))
+                let raw = range.lowerBound + Double(f) * (range.upperBound - range.lowerBound)
+                value = min(range.upperBound, max(range.lowerBound, (raw / step).rounded() * step))
+            })
+        }
+    }
+}
+
+struct SliderRow: View {
+    let symbol: String
+    let title: String
+    let detail: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let step: Double
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            IconBadge(symbol: symbol, tint: UI.accent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+                Text(detail).font(.system(size: 11.5)).foregroundStyle(UI.secondary)
+            }
+            Spacer(minLength: 12)
+            CustomSlider(value: $value, range: range, step: step).frame(width: 130, height: 20)
+            Text(text).font(.system(size: 11.5, weight: .medium)).foregroundStyle(UI.secondary)
+                .frame(width: 42, alignment: .trailing)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+}
+
+struct SectionLabel: View {
+    let text: String
+    var body: some View {
+        Text(text.uppercased()).font(.system(size: 11, weight: .semibold)).tracking(0.6)
+            .foregroundStyle(UI.tertiary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 4)
+    }
+}
+
+
+// MARK: - Wake word ("hey Grok" unmutes)
+
+let WAKE_PHRASE = "hey Grok"
+
+func normalizePhrase(_ t: String) -> String {
+    let lowered = t.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+    let cleaned = String(lowered.map { ($0.isLetter || $0.isNumber || $0 == " ") ? $0 : " " })
+    return cleaned.split(separator: " ").joined(separator: " ")
+}
+
+// Words the on-device recognizer commonly hears for "hey" and "grok".
+let HEY_WORDS: Set<String> = ["hey", "hay", "hi", "a", "eh", "hej", "heh", "hate", "okay", "ok"]
+let GROK_WORDS: Set<String> = ["grok", "groks", "grock", "grocks", "grokk", "groc", "grog", "grogg", "groke",
+                               "brock", "brok", "broc", "rock", "rok", "roc", "crock", "croc", "crok", "grak",
+                               "grohk", "grow", "growk", "groq", "gronk", "grop", "drock", "frock", "glock"]
+
+// "hey grok" heard as "hey brock", "a grok", "hey rock", "heygrok", "hey, Grok." etc.
+func matchesWake(_ heard: String) -> Bool {
+    let w = normalizePhrase(heard).split(separator: " ").map(String.init)
+    for (i, word) in w.enumerated() {
+        if word.hasPrefix("hey") && GROK_WORDS.contains(String(word.dropFirst(3))) { return true }  // "heygrok"
+        if word == "agrok" || word == "egrok" { return true }
+        if i + 1 < w.count && HEY_WORDS.contains(word) && GROK_WORDS.contains(w[i + 1]) { return true }
+    }
+    return false
+}
+
+final class WakeWord {
+    static let shared = WakeWord()
+    let engine = AVAudioEngine()
+    let recognizer: SFSpeechRecognizer? = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+    var request: SFSpeechAudioBufferRecognitionRequest?
+    var task: SFSpeechRecognitionTask?
+    var listening = false          // engine + tap running
+    var askedPermissions = false
+    var lastFire = Date.distantPast
+    var taskGen = 0
+    var taskStart = Date()
+    var lastPartial = ""
+    var rotateTimer: Timer?
+    let lock = NSLock()
+    var peak: Float = 0
+    var buffers = 0
+    var levelTimer: Timer?
+    var configObserver: NSObjectProtocol?
+
+    // Listen only while enabled, a call is active, and Grok's mic is muted.
+    func update() {
+        DispatchQueue.main.async {
+            let want = Settings.shared.wakeWordEnabled && LiveBadge.shared.state == .muted && SNAPSHOT == nil
+            if want && !self.listening { self.startIfAllowed() }
+            else if !want && self.listening {
+                let st = LiveBadge.shared.state
+                self.stop(reason: !Settings.shared.wakeWordEnabled ? "switched off" : (st == .live ? "mic live" : "no call"))
+            }
+        }
+    }
+
+    func startIfAllowed() {
+        let mic = AVCaptureDevice.authorizationStatus(for: .audio)
+        let sp = SFSpeechRecognizer.authorizationStatus()
+        if mic == .authorized && sp == .authorized { start(); return }
+        if mic == .denied || mic == .restricted || sp == .denied || sp == .restricted {
+            log("wake word: permission missing (microphone=\(mic.rawValue), speech=\(sp.rawValue))")
+            return
+        }
+        guard !askedPermissions else { return }
+        askedPermissions = true
+        log("wake word: asking for Microphone and Speech Recognition permission")
+        SFSpeechRecognizer.requestAuthorization { _ in
+            AVCaptureDevice.requestAccess(for: .audio) { _ in
+                DispatchQueue.main.async { self.askedPermissions = false; self.update() }
+            }
+        }
+    }
+
+    // Engine and tap stay up for the whole muted stretch; recognition tasks are recycled underneath.
+    func start() {
+        guard let rec = recognizer else { log("wake word: no en-US recognizer"); return }
+        guard rec.supportsOnDeviceRecognition else { log("wake word: on-device recognition not supported, not listening"); return }
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        let dev = AVCaptureDevice.default(for: .audio)?.localizedName ?? "unknown"
+        guard format.sampleRate > 0, format.channelCount > 0 else { log("wake word: no microphone input (device \(dev))"); return }
+        input.removeTap(onBus: 0)
+        input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buf, _ in
+            guard let self else { return }
+            var p: Float = 0
+            if let ch = buf.floatChannelData {
+                let n = Int(buf.frameLength)
+                for i in stride(from: 0, to: n, by: 4) { p = max(p, abs(ch[0][i])) }
+            }
+            self.lock.lock()
+            self.peak = max(self.peak, p); self.buffers += 1
+            let r = self.request
+            self.lock.unlock()
+            r?.append(buf)
+        }
+        engine.prepare()
+        do { try engine.start() } catch {
+            input.removeTap(onBus: 0)
+            log("wake word: audio engine failed on \(dev): \(error.localizedDescription)")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.update() }
+            return
+        }
+        listening = true
+        log("wake word: listening for \"hey Grok\" on \(dev) (\(Int(format.sampleRate)) Hz, \(format.channelCount) ch, on-device)")
+        if configObserver == nil {
+            configObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+                guard let self, self.listening else { return }
+                log("wake word: audio device changed, restarting listener")
+                self.stop(reason: "device change")
+                self.update()
+            }
+        }
+        levelTimer?.invalidate()
+        levelTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.lock.lock(); let p = self.peak, n = self.buffers; self.peak = 0; self.buffers = 0; self.lock.unlock()
+            log("wake word: audio last 10 s: \(n) buffers, peak level \(String(format: "%.3f", p))" + (n == 0 ? " (NO INPUT)" : ""))
+        }
+        newTask(reason: "start")
+    }
+
+    func newTask(reason: String) {
+        guard listening, let rec = recognizer else { return }
+        task?.cancel()
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.requiresOnDeviceRecognition = true
+        req.shouldReportPartialResults = true
+        req.taskHint = .search
+        req.contextualStrings = ["hey Grok", "Grok"]
+        lock.lock(); let old = request; request = req; lock.unlock()
+        old?.endAudio()
+        taskGen += 1
+        let gen = taskGen
+        taskStart = Date()
+        lastPartial = ""
+        task = rec.recognitionTask(with: req) { [weak self] result, error in
+            DispatchQueue.main.async {
+                guard let self, self.listening, gen == self.taskGen else { return }
+                if let result {
+                    let heard = result.bestTranscription.formattedString
+                    if heard != self.lastPartial && !heard.isEmpty {
+                        self.lastPartial = heard
+                        log("wake word heard: \"\(heard)\"")
+                    }
+                    let alts = result.transcriptions.prefix(3).map { $0.formattedString }
+                    if let hit = alts.first(where: matchesWake) { self.fire(hit); return }
+                    if result.isFinal { self.newTask(reason: "final"); return }
+                }
+                if let error {
+                    let ns = error as NSError
+                    // 1110 = no speech; 216/301 = cancelled. Anything else is logged in full.
+                    if ns.code != 1110 && ns.code != 216 && ns.code != 301 {
+                        log("wake word: recognition error \(ns.domain) \(ns.code): \(ns.localizedDescription)")
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        if gen == self.taskGen { self.newTask(reason: "error \(ns.code)") }
+                    }
+                }
+            }
+        }
+        // On-device tasks stop after about a minute; recycle every 45 s.
+        rotateTimer?.invalidate()
+        rotateTimer = Timer.scheduledTimer(withTimeInterval: 45, repeats: false) { [weak self] _ in
+            guard let self, gen == self.taskGen else { return }
+            self.newTask(reason: "rotate")
+        }
+    }
+
+    func fire(_ heard: String) {
+        guard Date().timeIntervalSince(lastFire) > 1.5 else { return }
+        lastFire = Date()
+        log("wake word: matched \"hey Grok\" in \"\(heard)\"")
+        stop(reason: "heard wake word")
+        // Unmute only if a call is active and Grok's mic is muted. Never toggles a live mic off.
+        guard findVoiceButton()?.label == "Hang up" else { log("wake word: no call active, doing nothing"); return }
+        guard let hit = findMuteToggle(), hit.label == "Unmute" else {
+            log("wake word: Grok mic is " + describeMic(readGrokMic()) + ", doing nothing")
+            return
+        }
+        let r = AXUIElementPerformAction(hit.el, kAXPressAction as CFString)
+        log("  wake word unmute: pressed \"Unmute\"" + (r == .success ? "" : " (AXPress failed \(r.rawValue))"))
+        LiveBadge.shared.apply(.live)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            let after = readGrokMic()
+            let live = after.map { $0.0 == .live } ?? false
+            overlay.showMic(muted: !live)
+            log("  wake word unmute: Grok mic now " + describeMic(after))
+            LiveBadge.shared.refreshSoon()
+        }
+    }
+
+    func stop(reason: String) {
+        rotateTimer?.invalidate(); rotateTimer = nil
+        levelTimer?.invalidate(); levelTimer = nil
+        guard listening else { return }
+        listening = false
+        taskGen += 1
+        if engine.isRunning { engine.stop() }
+        engine.inputNode.removeTap(onBus: 0)
+        lock.lock(); let r = request; request = nil; lock.unlock()
+        r?.endAudio()
+        task?.cancel(); task = nil
+        log("wake word: stopped listening (\(reason))")
+    }
+}
+
+// MARK: - Settings window
+
+struct SettingsView: View {
+    @ObservedObject var s = Settings.shared
+    var openTour: () -> Void = {}
+    var previewWarning = false   // snapshots only: draw the warning over the Settings content
+    var snapshotLayout = false   // snapshots only: no ScrollView (ImageRenderer draws ScrollView content blank)
+    var useF4F5Primary: Bool { previewWarning || s.useF4F5PrimaryHotkeys }
+
+    var body: some View {
+        Group {
+        if snapshotLayout { settingsStack } else { ScrollView(.vertical) { settingsStack } }
+        }
+        .frame(width: 520)
+        .frame(height: snapshotLayout ? nil : min(820, ((NSScreen.main ?? NSScreen.screens[0]).visibleFrame.height) - 40))
+        .background(UI.bg)
+        .environment(\.colorScheme, .dark)
+        .onAppear { s.refreshStatus() }
+        .overlay {
+            if previewWarning {
+                ZStack {
+                    Color.black.opacity(0.55)
+                    F4F5WarningView(confirm: {}, cancel: {})
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .shadow(color: .black.opacity(0.5), radius: 18, y: 6)
+                }
+            }
+        }
+        .sheet(isPresented: $s.showF4F5Warning) {
+            F4F5WarningView(confirm: { s.confirmF4F5Warning() }, cancel: { s.cancelF4F5Warning() })
+        }
+    }
+
+    var settingsStack: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 16) {
+                BundledImage(name: "AppIconSource").frame(width: 56, height: 56)
+                    .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Hey Grok").font(.system(size: 22, weight: .bold)).foregroundStyle(.white)
+                    Text("Keyboard shortcuts for Grok voice and your microphone.")
+                        .font(.system(size: 12.5)).foregroundStyle(UI.secondary)
+                }
+                Spacer()
+                if !s.accessibilityOK {
+                    Label("Accessibility needed", systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11, weight: .medium)).foregroundStyle(.orange)
+                }
+            }
+            .padding(.bottom, 20)
+
+            SectionLabel(text: "Flash overlays").padding(.bottom, 8)
+            Card {
+                SliderRow(symbol: "rectangle.expand.vertical", title: "Flash overlay size",
+                          detail: "Size of the F4 and F5 flash overlays, from 50% to 300%.",
+                          value: $s.overlayScale, range: 0.5...3.0, step: 0.05,
+                          text: "\(Int((s.overlayScale * 100).rounded()))%")
+
+                RowDivider()
+                HStack {
+                    Spacer()
+                    Button("Reset to defaults") { s.resetDisplayDefaults() }
+                        .buttonStyle(.bordered)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 10)
+            }
+
+            SectionLabel(text: "Shortcuts").padding(.top, 20).padding(.bottom, 8)
+            Card {
+                SettingRow(symbol: "keyboard", title: "Allow F4 & F5 in other apps",
+                           detail: useF4F5Primary
+                               ? "On: F4 and F5 work from any app, so they no longer do their normal job in other apps. They always work when Grok Bot or Hey Grok is in front."
+                               : "Off: F4 and F5 always work when Grok Bot or Hey Grok is in front, and work normally in other apps. Turn on to let them work from any app.",
+                           isOn: Binding(get: { s.useF4F5PrimaryHotkeys }, set: { s.setF4F5Primary($0) }))
+                RowDivider()
+                SettingRow(symbol: "waveform", title: "F4 voice toggle",
+                           detail: "Tap F4 from any app to bring Grok Bot forward and start voice. Tap again to end it.",
+                           isOn: $s.f4Enabled)
+                RowDivider()
+                SettingRow(symbol: "mic.fill", title: "F5 microphone",
+                           detail: "Tap F5 to mute or unmute Grok's mic from any app during a call. Click the menu-bar icon to do the same.",
+                           isOn: $s.f5Enabled)
+                RowDivider(inset: 84)
+                SettingRow(symbol: "hand.tap.fill", title: "Push-to-talk",
+                           detail: "Hold F5 to talk while muted; release to mute again.",
+                           indented: true, disabled: !s.f5Enabled, isOn: $s.pttEnabled)
+            }
+
+            SectionLabel(text: "Voice").padding(.top, 20).padding(.bottom, 8)
+            Card {
+                SettingRow(symbol: "rectangle.on.rectangle", title: "On-screen overlays",
+                           detail: "Show the big voice and microphone flashes at the bottom right.",
+                           isOn: $s.overlaysEnabled)
+                RowDivider()
+                SettingRow(symbol: "play.circle", title: "Start voice when F4 opens Grok",
+                           detail: "When off, F4 only opens or brings Grok Bot forward without starting voice.",
+                           isOn: $s.startVoiceWhenF4Opens)
+                RowDivider()
+                SettingRow(symbol: "ear.badge.waveform", title: "Say 'hey Grok' to unmute",
+                           detail: "While a call is muted, say the wake word to go live. Uses on-device speech recognition.",
+                           isOn: $s.wakeWordEnabled)
+                RowDivider()
+                SettingRow(symbol: "minus.rectangle", title: "Minimize Grok after hanging up",
+                           detail: "When on, Grok minimizes after F4 ends a voice chat.",
+                           isOn: $s.minimizeAfterHangUp)
+            }
+
+            SectionLabel(text: "General").padding(.top, 20).padding(.bottom, 8)
+            Card {
+                SettingRow(symbol: "power", title: "Open at login",
+                           detail: s.loginItemNote.isEmpty ? "Start Hey Grok automatically when you log in." : s.loginItemNote,
+                           isOn: Binding(get: { s.loginItemOn }, set: { s.setLoginItem($0) }))
+            }
+
+            HStack {
+                Button(action: openTour) {
+                    Label("Show tour again", systemImage: "sparkles")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+                Spacer()
+                Text("Version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0")")
+                    .font(.system(size: 11)).foregroundStyle(UI.tertiary)
+            }
+            .padding(.top, 20)
+        }
+        .padding(UI.pad + 4)
+        .frame(width: 520)
+        .background(UI.bg)
+    }
+}
+
+// One-time warning shown before F4 & F5 become the primary Grok hotkeys.
+let f4F5WarningItems: [(String, String, String)] = [
+    ("globe", "Browsers (Chrome, Safari, Firefox)", "F5 refreshes the page"),
+    ("chevron.left.forwardslash.chevron.right", "VS Code and Xcode", "F5 starts run/debug"),
+    ("play.rectangle", "PowerPoint", "F5 starts the slideshow"),
+    ("arrow.uturn.forward", "Word and Excel", "F4 repeats the last action"),
+]
+
+struct F4F5WarningView: View {
+    var confirm: () -> Void
+    var cancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.orange.opacity(0.18))
+                    Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 18, weight: .semibold)).foregroundStyle(.orange)
+                }
+                .frame(width: 36, height: 36)
+                Text("Allow F4 & F5 in other apps?")
+                    .font(.system(size: 16, weight: .bold)).foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text("F4 and F5 already work whenever Grok Bot or Hey Grok is in front. Turning this on takes over F4 and F5 in every other app too. These shortcuts in other apps will stop working:")
+                .font(.system(size: 12.5)).foregroundStyle(UI.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(f4F5WarningItems.enumerated()), id: \.offset) { i, it in
+                    if i > 0 { RowDivider(inset: 46) }
+                    HStack(spacing: 12) {
+                        Image(systemName: it.0).font(.system(size: 13, weight: .semibold)).foregroundStyle(UI.accent)
+                            .frame(width: 22)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(it.1).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.white)
+                            Text(it.2).font(.system(size: 12)).foregroundStyle(UI.secondary)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                }
+            }
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(UI.card))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(UI.cardStroke, lineWidth: 1))
+            Text("You can turn this off anytime in Settings. F18 and Command+Shift+0 keep working either way.")
+                .font(.system(size: 11.5)).foregroundStyle(UI.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10) {
+                Spacer()
+                Button("Cancel", action: cancel).buttonStyle(.bordered).keyboardShortcut(.cancelAction)
+                Button("Enable", action: confirm).buttonStyle(.borderedProminent).tint(UI.accent)
+                    .keyboardShortcut(.defaultAction)
+            }
+            .controlSize(.regular)
+        }
+        .padding(20)
+        .frame(width: 440)
+        .background(UI.bg)
+        .environment(\.colorScheme, .dark)
+    }
+}
+
+// MARK: - Tour
+
+struct TourPage {
+    let image: String?
+    let symbol: String?
+    let title: String
+    let body: String
+    let points: [(String, String)]
+}
+
+let tourPages: [TourPage] = [
+    TourPage(image: "LogoWithText", symbol: nil, title: "Welcome to Hey Grok",
+             body: "Your keyboard shortcuts for Grok voice chat and your microphone, all in one small menu-bar app.",
+             points: [("menubar.rectangle", "Look for the Grok face in the menu bar"),
+                      ("hand.tap", "Click it for Settings and this tour")]),
+    TourPage(image: "grok-logo-green", symbol: nil, title: "F4 starts and ends voice",
+             body: "F4 works from any app, even when Grok Bot is closed. It brings Grok Bot forward and toggles voice.",
+             points: [("1.circle", "Tap F4 once to start voice chat"),
+                      ("2.circle", "Tap F4 again to end it"),
+                      ("hand.raised", "A quick second press is ignored, so a double tap won't flip it back"),
+                      ("macwindow", "Works from anywhere and brings Grok Bot to the front"),
+                      ("play.circle", "\"Start voice when F4 opens Grok\" can make F4 only bring Grok forward")]),
+    TourPage(image: nil, symbol: "mic.fill", title: "F5 controls your microphone",
+             body: "Mute and unmute Grok's mic from any app during a call. Clicking the menu-bar icon does the same; right-click opens the menu.",
+             points: [("hand.tap", "Tap F5 to mute or unmute"),
+                      ("hand.point.up.left", "Hold F5 to talk while muted, then release to mute again")]),
+    TourPage(image: "AppIconSource", symbol: nil, title: "The icon shows voice",
+             body: "A green-to-red Grok face with a white microphone.",
+             points: [("circle.fill", "Green means voice is on"),
+                      ("circle.fill", "Red means voice is off"),
+                      ("mic.fill", "The microphone means voice")]),
+    TourPage(image: nil, symbol: "slider.horizontal.3", title: "Make it yours in Settings",
+             body: "Each feature switches on and off on its own, and changes apply right away.",
+             points: [("switch.2", "Turn F4, F5, push-to-talk or overlays off"),
+                      ("slider.horizontal.3", "Flash overlay size slider, with Reset to defaults"),
+                      ("minus.rectangle", "Optional: minimize Grok after F4 hangs up (off by default)"),
+                      ("power", "Open Hey Grok at login")]),
+]
+
+struct TourView: View {
+    @State var page: Int
+    var finish: () -> Void = {}
+    var skip: () -> Void = {}
+
+    var body: some View {
+        let p = tourPages[page]
+        VStack(spacing: 0) {
+            HStack {
+                Spacer()
+                if page < tourPages.count - 1 {
+                    Button("Skip", action: skip).buttonStyle(.plain)
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(UI.secondary)
+                }
+            }
+            .frame(height: 16)
+
+            ZStack {
+                if p.image != "LogoWithText" {
+                    RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Color.white.opacity(0.04))
+                        .frame(width: 168, height: 168)
+                }
+                if let img = p.image {
+                    BundledImage(name: img).frame(width: img == "LogoWithText" ? 176 : 132, height: img == "LogoWithText" ? 220 : 132)
+                        .clipShape(RoundedRectangle(cornerRadius: img == "AppIconSource" ? 30 : 0, style: .continuous))
+                } else if let sym = p.symbol {
+                    Image(systemName: sym).font(.system(size: 64, weight: .medium)).foregroundStyle(.white.opacity(0.9))
+                }
+            }
+            .padding(.top, 8)
+
+            if p.image != "LogoWithText" {
+                Text(p.title).font(.system(size: 24, weight: .bold)).foregroundStyle(.white)
+                    .padding(.top, 24)
+            }
+            Text(p.body).font(.system(size: 13.5)).foregroundStyle(UI.secondary)
+                .multilineTextAlignment(.center).frame(maxWidth: 440)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 8)
+
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(Array(p.points.enumerated()), id: \.offset) { i, pt in
+                    HStack(spacing: 12) {
+                        let tint: Color = (page == 4 && i == 0) ? UI.green : (page == 4 && i == 1) ? UI.red : UI.accent
+                        Image(systemName: pt.0).font(.system(size: 13, weight: .semibold)).foregroundStyle(tint)
+                            .frame(width: 20)
+                        Text(pt.1).font(.system(size: 13)).foregroundStyle(.white.opacity(0.88))
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: 440)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(UI.card))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(UI.cardStroke, lineWidth: 1))
+            .padding(.top, 20)
+
+            Spacer(minLength: 16)
+
+            HStack {
+                Button("Back") { if page > 0 { page -= 1 } }
+                    .buttonStyle(.bordered).opacity(page > 0 ? 1 : 0).disabled(page == 0)
+                Spacer()
+                HStack(spacing: 6) {
+                    ForEach(0..<tourPages.count, id: \.self) { i in
+                        Circle().fill(i == page ? Color.white : Color.white.opacity(0.25)).frame(width: 6, height: 6)
+                    }
+                }
+                Spacer()
+                Button(page == tourPages.count - 1 ? "Open Settings" : "Next") {
+                    if page < tourPages.count - 1 { page += 1 } else { finish() }
+                }
+                .buttonStyle(.borderedProminent).tint(UI.accent).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(24)
+        .frame(width: 560, height: 560)
+        .background(UI.bg)
+        .environment(\.colorScheme, .dark)
+    }
+}
+
+// MARK: - Windows
+
+final class WindowManager: NSObject, NSWindowDelegate {
+    static let shared = WindowManager()
+    var settingsWindow: NSWindow?
+    var tourWindow: NSWindow?
+    var statusTimer: Timer?
+
+    func makeWindow<V: View>(_ view: V, title: String) -> NSWindow {
+        let host = NSHostingController(rootView: view)
+        let w = NSWindow(contentViewController: host)
+        w.title = title
+        w.styleMask = [.titled, .closable, .fullSizeContentView]
+        w.titlebarAppearsTransparent = true
+        w.titleVisibility = .hidden
+        w.isReleasedWhenClosed = false
+        w.backgroundColor = NSColor(srgbRed: 0.09, green: 0.09, blue: 0.10, alpha: 1)
+        w.appearance = NSAppearance(named: .darkAqua)
+        w.center()
+        w.delegate = self
+        return w
+    }
+
+    func showSettings() {
+        if settingsWindow == nil {
+            settingsWindow = makeWindow(SettingsView(openTour: { WindowManager.shared.showTour() }), title: "Hey Grok Settings")
+        }
+        Settings.shared.refreshStatus()
+        NSApp.activate(ignoringOtherApps: true)
+        if let w = settingsWindow {
+            // Keep the window inside the visible screen (clear of the menu bar and Dock) and center it there.
+            let vf = (w.screen ?? NSScreen.main ?? NSScreen.screens[0]).visibleFrame
+            var f = w.frame
+            f.size.height = min(f.size.height, vf.height - 16)
+            f.size.width = min(f.size.width, vf.width - 16)
+            f.origin.x = vf.midX - f.size.width / 2
+            f.origin.y = vf.midY - f.size.height / 2
+            w.setFrame(f, display: true)
+        }
+        settingsWindow?.makeKeyAndOrderFront(nil)
+        statusTimer?.invalidate()
+        statusTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in Settings.shared.refreshStatus() }
+    }
+
+    func showTour() {
+        tourWindow?.close()
+        tourWindow = makeWindow(TourView(page: 0,
+                                         finish: { WindowManager.shared.endTour() },
+                                         skip: { WindowManager.shared.endTour() }), title: "Welcome to Hey Grok")
+        NSApp.activate(ignoringOtherApps: true)
+        tourWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    func endTour() {
+        Settings.shared.tourDone = true
+        tourWindow?.close()
+        showSettings()
+    }
+
+    func windowWillClose(_ n: Notification) {
+        if let w = n.object as? NSWindow, w == tourWindow { Settings.shared.tourDone = true }
+        if let w = n.object as? NSWindow, w == settingsWindow { statusTimer?.invalidate() }
+    }
+}
+
+// MARK: - App
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    var statusItem: NSStatusItem?
+    var statusMenu: NSMenu?
+
+    func applicationDidFinishLaunching(_ note: Notification) {
+        let trusted = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+        Settings.shared.accessibilityOK = trusted
+        log("Grok Voice started" + (DRY ? " (dry mode)" : "") + "; accessibility=" + (trusted ? "granted" : "NOT granted"))
+        Hotkeys.shared.installHandler()
+        Hotkeys.shared.apply()
+        LiveBadge.shared.start()
+        Settings.shared.applyLoginDefault()
+        WakeWord.shared.update()
+        for k in ["showLiveBadge", "badgeMicColor", "badgeSize", "badgeRelX", "badgeRelY", "badgePosition"] { UserDefaults.standard.removeObject(forKey: k) }
+        KeyTap.start()
+
+        // Menu-bar item: a slim text pill reading "Grok". Green while the mic is live, red while muted,
+        // normal menu-bar text color when no call is active.
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        setMenuBarTitle(item.button, state: .none)
+        let menu = NSMenu()
+        menu.delegate = self
+        statusMenu = menu
+        item.button?.target = self
+        item.button?.action = #selector(statusClicked(_:))
+        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        statusItem = item
+        LiveBadge.shared.statusButton = item.button
+        LiveBadge.shared.menuNeedsRefresh = true
+        LiveBadge.shared.refreshSoon()
+        rebuildMenu(menu)
+
+        if !Settings.shared.tourDone {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { WindowManager.shared.showTour() }
+        }
+    }
+
+    // Plain click during a call toggles live/muted. Right-click, Control-click or Option-click,
+    // or any click with no call, opens the menu.
+    @objc func statusClicked(_ sender: Any?) {
+        let ev = NSApp.currentEvent
+        let mods = ev?.modifierFlags.intersection([.control, .option, .command, .shift]) ?? []
+        let right = ev?.type == .rightMouseUp
+        LiveBadge.shared.poll()
+        if !right && mods.isEmpty && LiveBadge.shared.state != .none {
+            MicKey.shared.clickToggle()
+            return
+        }
+        guard let item = statusItem, let menu = statusMenu else { return }
+        item.menu = menu
+        item.button?.performClick(nil)
+        item.menu = nil
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        Settings.shared.refreshStatus()
+        rebuildMenu(menu)
+    }
+
+    func rebuildMenu(_ menu: NSMenu) {
+        let s = Settings.shared
+        menu.removeAllItems()
+        let head = NSMenuItem(title: "Hey Grok", action: nil, keyEquivalent: "")
+        head.image = bundledImage("AppIconSource").map { i -> NSImage in
+            let c = NSImage(size: NSSize(width: 16, height: 16)); c.lockFocus()
+            i.draw(in: NSRect(x: 0, y: 0, width: 16, height: 16)); c.unlockFocus(); return c
+        }
+        menu.addItem(head)
+        func state(_ title: String, on: Bool, symbol: String) {
+            let it = NSMenuItem(title: title + (on ? "  ·  On" : "  ·  Off"), action: nil, keyEquivalent: "")
+            let img = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            img?.isTemplate = true
+            it.image = img
+            menu.addItem(it)
+        }
+        state("F4 voice toggle", on: s.f4Enabled, symbol: "waveform")
+        state("F5 microphone", on: s.f5Enabled, symbol: s.f5Enabled ? "mic" : "mic.slash")
+        if !s.accessibilityOK {
+            let warn = NSMenuItem(title: "Accessibility not granted", action: #selector(openAccessibility), keyEquivalent: "")
+            warn.target = self
+            warn.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)
+            menu.addItem(warn)
+        }
+        menu.addItem(.separator())
+        let settings = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
+        settings.target = self
+        settings.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
+        menu.addItem(settings)
+        let tour = NSMenuItem(title: "Show Tour", action: #selector(openTour), keyEquivalent: "")
+        tour.target = self
+        tour.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)
+        menu.addItem(tour)
+        menu.addItem(.separator())
+        let quit = NSMenuItem(title: "Quit Hey Grok", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(quit)
+    }
+
+    @objc func openSettings() { WindowManager.shared.showSettings() }
+    @objc func openTour() { WindowManager.shared.showTour() }
+    @objc func openAccessibility() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+}
+
+// MARK: - Snapshots
+
+@MainActor
+func renderPNG<V: View>(_ view: V, to path: String) -> Bool {
+    let renderer = ImageRenderer(content: view)
+    renderer.scale = 2
+    guard let img = renderer.nsImage, let tiff = img.tiffRepresentation,
+          let rep = NSBitmapImageRep(data: tiff), let data = rep.representation(using: .png, properties: [:]) else { return false }
+    return (try? data.write(to: URL(fileURLWithPath: path))) != nil
+}
+
+@MainActor
+func renderSnapshots(_ dir: String) -> Bool {
+    var ok = true
+    let o = Overlay()
+    ok = o.snapshotGrok(on: true, to: dir + "/overlay-on.png") && ok
+    ok = o.snapshotGrok(on: false, to: dir + "/overlay-off.png") && ok
+    ok = o.snapshotMic(muted: false, sublabel: nil, to: dir + "/overlay-mic-live.png") && ok
+    ok = o.snapshotMic(muted: true, sublabel: nil, to: dir + "/overlay-mic-muted.png") && ok
+    ok = o.snapshotMic(muted: false, sublabel: "PUSH TO TALK", to: dir + "/overlay-mic-ptt.png") && ok
+    ok = o.snapshotMic(muted: true, sublabel: nil, to: dir + "/overlay-mic-ptt-release.png") && ok
+    Settings.shared.refreshStatus()
+    ok = renderPNG(SettingsView(snapshotLayout: true), to: dir + "/settings.png") && ok
+    ok = renderPNG(SettingsView(previewWarning: true, snapshotLayout: true), to: dir + "/settings-f4f5-warning.png") && ok
+    ok = renderPNG(F4F5WarningView(confirm: {}, cancel: {}), to: dir + "/f4f5-warning.png") && ok
+    for i in 0..<tourPages.count {
+        ok = renderPNG(TourView(page: i), to: dir + "/tour-\(i + 1).png") && ok
+    }
+    let del = AppDelegate()
+    ok = renderMenuPNG(del, to: dir + "/menu.png") && ok
+    let lb = LiveBadgeView()
+    lb.muted = false
+    if let d = lb.png(size: 30) { try? d.write(to: URL(fileURLWithPath: dir + "/grok-live-pill-live.png")) } else { ok = false }
+    lb.muted = true
+    if let d = lb.png(size: 30) { try? d.write(to: URL(fileURLWithPath: dir + "/grok-live-pill-muted.png")) } else { ok = false }
+    return ok
+}
+
+extension Overlay {
+    func snapshotGrok(on: Bool, to path: String) -> Bool {
+        let view = BotLogoView(frame: NSRect(x: 0, y: 0, width: 340, height: 300))
+        view.on = on
+        guard let d = pngData(view) else { return false }
+        return (try? d.write(to: URL(fileURLWithPath: path))) != nil
+    }
+    func snapshotMic(muted: Bool, sublabel: String?, to path: String) -> Bool {
+        let view = MicOverlayView(frame: NSRect(x: 0, y: 0, width: 340, height: 300))
+        view.muted = muted; view.sublabel = sublabel
+        guard let d = pngData(view) else { return false }
+        return (try? d.write(to: URL(fileURLWithPath: path))) != nil
+    }
+}
+
+// Draws the status menu items into a PNG (menus can't be opened without showing UI).
+@MainActor
+func renderMenuPNG(_ del: AppDelegate, to path: String) -> Bool {
+    let menu = NSMenu()
+    del.rebuildMenu(menu)
+    let titles = menu.items.map { $0.isSeparatorItem ? nil : $0.title }
+    let font = NSFont.menuFont(ofSize: 13)
+    let menuW: CGFloat = 260
+    let menuH = titles.reduce(CGFloat(12)) { $0 + ($1 == nil ? 11 : 24) }
+    let barH: CGFloat = 26
+    let W = menuW + 32, H = barH + menuH + 24
+    let img = NSImage(size: NSSize(width: W, height: H))
+    img.lockFocus()
+    NSColor(white: 0.16, alpha: 1).setFill(); NSRect(x: 0, y: 0, width: W, height: H).fill()
+    NSColor(white: 0.10, alpha: 1).setFill(); NSRect(x: 0, y: H - barH, width: W, height: barH).fill()
+    if let icon = bundledImage("AppIconSource") {
+        icon.draw(in: NSRect(x: W - 16 - 18, y: H - barH + 4, width: 18, height: 18))
+    }
+    let mx: CGFloat = W - 16 - menuW, my: CGFloat = 12
+    let panel = NSBezierPath(roundedRect: NSRect(x: mx, y: my, width: menuW, height: menuH), xRadius: 8, yRadius: 8)
+    NSColor(white: 0.20, alpha: 1).setFill(); panel.fill()
+    NSColor(white: 1, alpha: 0.12).setStroke(); panel.stroke()
+    var y = my + menuH - 6
+    for item in menu.items {
+        if item.isSeparatorItem {
+            y -= 11
+            NSColor(white: 1, alpha: 0.15).setFill()
+            NSRect(x: mx + 10, y: y + 5, width: menuW - 20, height: 1).fill()
+            continue
+        }
+        y -= 24
+        var tx = mx + 12
+        if let ic = item.image {
+            let tinted = ic.copy() as! NSImage
+            tinted.draw(in: NSRect(x: tx, y: y + 4, width: 16, height: 16))
+        }
+        tx += 24
+        let dim = item.action == nil && item.title != "Hey Grok"
+        let str = NSAttributedString(string: item.title, attributes: [.font: item.title == "Hey Grok" ? NSFont.boldSystemFont(ofSize: 13) : font,
+                                                                   .foregroundColor: dim ? NSColor(white: 0.72, alpha: 1) : NSColor.white])
+        str.draw(at: NSPoint(x: tx, y: y + 4))
+        if !item.keyEquivalent.isEmpty {
+            let k = NSAttributedString(string: (item.keyEquivalentModifierMask.contains(.command) ? "⌘" : "") + item.keyEquivalent.uppercased(),
+                                       attributes: [.font: font, .foregroundColor: NSColor(white: 0.6, alpha: 1)])
+            k.draw(at: NSPoint(x: mx + menuW - 12 - k.size().width, y: y + 4))
+        }
+    }
+    img.unlockFocus()
+    guard let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+          let data = rep.representation(using: .png, properties: [:]) else { return false }
+    return (try? data.write(to: URL(fileURLWithPath: path))) != nil
+}
+
+// Copy the app icon PNG into Resources under a stable name.
+// (build.sh copies grok-voice-icon-1024.png as AppIconSource.png)
+
+if let dir = SNAPSHOT {
+    MainActor.assumeIsolated {
+        let ok = renderSnapshots(dir)
+        print("snapshots written: \(ok)")
+        exit(ok ? 0 : 1)
+    }
+}
+
+if args.contains("--f4test") {   // run the F4 path once (add --dry to press nothing), then exit
+    DispatchQueue.main.asyncAfter(deadline: .now() + 16.5) { exit(0) }
+    DispatchQueue.main.async { onGrokKey() }
+    RunLoop.main.run()
+}
+
+if MICSTATE {
+    print("frontmost: \(frontmostID())  grokFrontmost=\(grokIsFrontmost())")
+    print("grok mic: " + describeMic(readGrokMic()))
+    let (_, voice) = (findMuteToggle(), findVoiceButton()?.label ?? "none")
+    print("voice button: \(voice)")
+    exit(0)
+}
+
+if PROBE {
+    print("probe: accessibility=\(AXIsProcessTrusted())")
+    if let hit = findVoiceButton() { print("probe voice target: \(hit.label)") }
+    else { print("probe voice target: none found" + (grokBotApp() == nil ? " (Grok Bot not running)" : "")) }
+    if let dev = defaultInputDevice() { print("probe mic muted: \(isMuted(dev)), volume: \(inputVolume(dev) ?? -1)") }
+    exit(0)
+}
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.accessory)
+app.run()
