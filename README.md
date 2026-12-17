@@ -2,11 +2,12 @@
 
 # Hey Grok
 
-**Hey Grok** is a small macOS menu bar companion for **Grok Bot**. It gives Grok Bot's voice chat and microphone a set of keyboard shortcuts, keeps an eye on your call from the menu bar, and lets you unmute by saying "hey Grok". It lives only in the menu bar (no Dock icon) and works by pressing Grok Bot's own buttons through macOS Accessibility.
+**Hey Grok** is a small macOS menu bar companion for **Grok Bot**. It gives Grok Bot's voice chat and microphone a set of keyboard shortcuts, keeps an eye on your call from the menu bar, starts or unmutes a chat when you say "hey Grok", and can hang up after the chat sits idle. It lives only in the menu bar (no Dock icon) and works by pressing Grok Bot's own buttons through macOS Accessibility.
 
 - **F4** starts and ends a Grok voice chat.
 - **F5** mutes and unmutes Grok's mic during a call, and holding it works as push-to-talk.
-- **Say "hey Grok"** while a call is muted to go live again.
+- **Say "hey Grok"** to start a voice chat, or to unmute while a call is muted.
+- **Auto-close** hangs up an idle voice chat. The default is 15 minutes.
 - **The menu bar icon** shows whether a call is live or muted.
 
 Requires macOS 13 or later and Grok Bot installed in Applications. Current version: 0.1.
@@ -83,7 +84,13 @@ See [Menu bar icon](docs/menu-bar-icon.md).
 
 ## Wake word
 
-With **"Say 'hey Grok' to unmute"** on (the default), Hey Grok listens for "hey Grok" **only while a call is running and Grok's mic is muted**. Hearing it unmutes the mic. It never mutes a live mic and never starts or ends a call. Speech is recognized on your Mac only; nothing is sent to Apple. See [Wake word](docs/wake-word.md).
+With **"Say 'hey Grok'"** on (the default), Hey Grok listens for "hey Grok" whenever no call is running, and again while a call is muted. Hearing it with no call brings Grok Bot forward and starts voice, the same way F4 does. Hearing it during a muted call unmutes the mic. Listening pauses while the mic is live, so it doesn't sit on an open microphone, and resumes when the mic is muted or the call ends. It never mutes a live mic and never hangs up. Speech is recognized on your Mac only; nothing is sent to Apple. See [Wake word](docs/wake-word.md).
+
+## Auto-close idle voice chats
+
+**Settings > Voice > Auto-close audio chats** is on by default. **Close after** offers **1 minute**, **5 minutes**, **10 minutes**, **15 minutes**, **30 minutes**, **45 minutes**, **60 minutes**, and **Never** (last). The default is **15 minutes**.
+
+Talking, mute and unmute, F4, F5, push-to-talk, the menu-bar mic click, and "hey Grok" all count as activity. When a chat stays quiet for the time you picked, Hey Grok hangs up through the same path F4 uses and writes a line to the log. **Never**, or switching **Auto-close audio chats** off, leaves the chat open. **Reset to defaults** turns auto-close back on and restores **15 minutes**.
 
 ## Settings
 
@@ -98,7 +105,9 @@ Open **Settings…** from the menu bar menu (or press Command+, while the menu i
 | Shortcuts | Push-to-talk (under F5 microphone) | On |
 | Voice | On-screen overlays | On |
 | Voice | Start voice when F4 opens Grok | On |
-| Voice | Say 'hey Grok' to unmute | On |
+| Voice | Say 'hey Grok' | On |
+| Voice | Auto-close audio chats | On |
+| Voice | Close after | 15 minutes. Choices: 1 minute, 5, 10, 15, 30, 45, 60, or Never |
 | Voice | Minimize Grok after hanging up | Off |
 | General | Open at login | On |
 
@@ -107,7 +116,7 @@ The first time Hey Grok opens, a short tour walks through F4, F5, the icon and S
 ## Permissions
 
 - **Accessibility** is required. Hey Grok uses it to press Grok Bot's buttons and to restore or minimize its windows. Without it, Settings shows "Accessibility needed" and the menu shows "Accessibility not granted".
-- **Microphone** and **Speech Recognition** are asked for only when the wake word is on and starts listening.
+- **Microphone** and **Speech Recognition** are asked for only when the wake word is on and starts listening (no call running, or a call with the mic muted).
 - **Input Monitoring** isn't normally needed. Hey Grok asks for it only if macOS refuses to let it watch the F4 and F5 keys.
 
 See [Permissions](docs/permissions.md).
