@@ -18,7 +18,7 @@ If it's missing:
 
 ## Microphone and Speech Recognition (wake word only)
 
-The wake word uses Apple's on-device speech recognition, which needs both **Microphone** and **Speech Recognition** access. Hey Grok asks for them only when the wake word is on and starts listening, which happens only during a muted call. If you deny them, everything else keeps working; only "hey Grok" to unmute won't.
+The wake word uses Apple's on-device speech recognition, which needs both **Microphone** and **Speech Recognition** access. Hey Grok asks for them only when the wake word is on and starts listening. That is whenever no call is running, and again while a call is muted. It does not listen while the mic is live. If you deny them, everything else keeps working; only "hey Grok" won't start or unmute a call.
 
 Change them in **System Settings > Privacy & Security > Microphone** and **Speech Recognition**.
 

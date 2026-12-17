@@ -46,12 +46,22 @@ On keyboards without an F18 key, F18 is mainly useful if another tool or a progr
 |---|---|---|
 | On-screen overlays | On | Shows the big voice and microphone flashes at the bottom right |
 | Start voice when F4 opens Grok | On | When off, F4 only opens or brings Grok Bot forward without starting voice |
-| Say 'hey Grok' to unmute | On | See [Wake word](wake-word.md) |
+| Say 'hey Grok' | On | Starts a voice chat when none is running, and unmutes a muted call. Pauses while the mic is live. See [Wake word](wake-word.md) |
+| Auto-close audio chats | On | Hangs up a voice chat after it sits idle. Turn off, or choose Never, to leave chats open |
+| Close after | 15 minutes | 1 minute, 5 minutes, 10 minutes, 15 minutes, 30 minutes, 45 minutes, 60 minutes, or Never |
 | Minimize Grok after hanging up | Off | When on, Grok minimizes after F4 ends a voice chat |
 
 ## Flash overlays
 
-**Flash overlay size** scales the F4 and F5 flashes from 50% to 300%. **Reset to defaults** puts the size back to 100% and turns **Start voice when F4 opens Grok** back on.
+**Flash overlay size** scales the F4 and F5 flashes from 50% to 300%. **Reset to defaults** puts the size back to 100%, turns **Start voice when F4 opens Grok** back on, and sets **Auto-close audio chats** back to on with **15 minutes**.
+
+## Auto-close
+
+**Settings > Voice > Auto-close audio chats** (on by default) hangs up a Grok voice chat after it sits idle. **Close after** is one of:
+
+**1 minute**, **5 minutes**, **10 minutes**, **15 minutes**, **30 minutes**, **45 minutes**, **60 minutes**, **Never**
+
+**Never** is last. The default is **15 minutes**. Talking, mute and unmute, F4, F5, push-to-talk, a menu-bar mic click, and "hey Grok" reset the idle timer. While the mic is unmuted, speech recognition stays paused and Hey Grok only measures loudness, so a conversation still counts as activity. When the idle time is up, Hey Grok hangs up the same way F4 does and logs `auto-close: idle for …, ending voice chat`. **Never**, or the switch off, does nothing.
 
 ## Checking status
 

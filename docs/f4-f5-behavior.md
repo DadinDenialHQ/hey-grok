@@ -42,6 +42,7 @@ The fallback shortcuts **F18** (same as F4) and **Command+Shift+0** (same as F5)
 
 **F4**
 - Brings Grok Bot forward, launching it if needed, then presses **Hang up** if a call is running or **Start voice chat** if not.
+- Saying **"hey Grok"** with no call running starts voice the same way. See [Wake word](wake-word.md).
 - A second press within 0.5 seconds is ignored.
 - If **"Start voice when F4 opens Grok"** is off and Grok Bot wasn't in front, F4 only brings Grok Bot forward.
 

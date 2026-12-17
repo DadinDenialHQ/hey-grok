@@ -13,7 +13,7 @@
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>Hey Grok listens for "hey Grok" to unmute the mic during a call. Audio is processed on this Mac only.</string>
-  <key>NSSpeechRecognitionUsageDescription</key><string>Hey Grok uses on-device speech recognition to hear your wake word and unmute the mic during a call. Nothing is sent to Apple.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Hey Grok listens for "hey Grok" to start a voice chat or unmute a muted call. Listening pauses while the mic is live. Audio is processed on this Mac only.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>Hey Grok uses on-device speech recognition to hear "hey Grok" and start or unmute a voice chat. Nothing is sent to Apple.</string>
 </dict>
 </plist>

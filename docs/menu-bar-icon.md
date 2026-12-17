@@ -34,7 +34,7 @@ Hovering over the icon shows "Hey Grok", "Grok Live" or "Muted".
 
 ## Hiding the icon
 
-If you ever want the Hey Grok icon out of the menu bar, quit Hey Grok from its menu. Keep in mind that quitting also turns off the F4/F5 shortcuts, the fallback shortcuts and the wake word. To stop it coming back at login, turn off **Settings > General > Open at login**.
+If you ever want the Hey Grok icon out of the menu bar, quit Hey Grok from its menu. Keep in mind that quitting also turns off the F4/F5 shortcuts, the fallback shortcuts, and the wake word (so "hey Grok" will no longer start or unmute a call). Idle auto-close stops too, because Hey Grok is no longer running. To stop it coming back at login, turn off **Settings > General > Open at login**.
 
 ---
 
