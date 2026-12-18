@@ -756,7 +756,7 @@ func reopenRunningApp(_ app: NSRunningApplication) {
     guard AECreateDesc(typeKernelProcessID, &pid, MemoryLayout<pid_t>.size, &target) == noErr else { return }
     defer { AEDisposeDesc(&target) }
     var event = AppleEvent()
-    guard AECreateAppleEvent(kCoreEventClass, kAEReopenApplication, &target, kAutoGenerateReturnID, kAnyTransactionID, &event) == noErr else { return }
+    guard AECreateAppleEvent(kCoreEventClass, kAEReopenApplication, &target, AEReturnID(kAutoGenerateReturnID), AETransactionID(kAnyTransactionID), &event) == noErr else { return }
     defer { AEDisposeDesc(&event) }
     AESendMessage(&event, nil, AESendMode(kAENoReply), kAEDefaultTimeout)
 }
@@ -1009,7 +1009,7 @@ func settleThenPress(_ hit: ButtonHit) {
     let settle = f4WasFront ? 0.0 : 0.2
     DispatchQueue.main.asyncAfter(deadline: .now() + settle) {
         // Re-read right before pressing.
-        var h = findVoiceButton() ?? hit
+        let h = findVoiceButton() ?? hit
         if f4ColdLaunch && h.label == "Hang up" {
             log("  cold launch shows Hang up already, not pressing")
             overlay.showGrok(on: true)
