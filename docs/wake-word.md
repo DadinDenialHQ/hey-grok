@@ -29,6 +29,24 @@ It pauses as soon as the mic goes live, so recognition doesn't sit on an open mi
 - If the mic went live in the meantime, it does nothing.
 - A repeat within 1.5 seconds of the last match is ignored.
 
+## How fast it fires
+
+Speech recognition often hears "Hey" and "Grok" as two separate results, a fraction of a second apart, and may not glue them into one phrase for a second or more. Hey Grok remembers the recent words and fires as soon as "hey" has been followed by "grok" inside a short window. It does not wait for a combined or final transcript.
+
+If you are farther from the Mac, the recognizer sometimes hears only "Grok". At **Normal** and **High**, that lone "grok" still counts when no other words were just heard, so a quiet "hey Grok" from across the room can start the chat. "Grok" inside a sentence does not.
+
+## Wake word sensitivity
+
+**Settings > Voice > Wake word sensitivity**, next to **Close after**.
+
+| Choice | What it does |
+|---|---|
+| **Low** | Little or no boost. "hey" plus a clear "grok", close together. For a quiet room when you are near the Mac. |
+| **Normal** (default) | Boosts quiet speech, leaves loud close speech alone, and keeps ignoring phrases like "a rock". This is the setting for a normal speaking voice from across a room. |
+| **High** | Boosts further, and also accepts "grok" after any short word. Easier at a distance, and more likely to catch everyday speech. |
+
+The choice is remembered. **Reset to defaults** puts it back to **Normal**. Hey Grok writes the active level to ~/Library/Logs/GrokVoice.log at startup and whenever you change it.
+
 ## It forgives how it sounds, within reason
 
 Speech recognition doesn't always write "hey Grok" correctly. Hey Grok accepts close mishearings, such as "hey brock", "hey rock", "a grok", "hi grok" or "heygrok", and ignores punctuation and capitalization.

@@ -5,9 +5,11 @@
 //             then press "Hang up" (red logo, VOICE OFF) or "Start voice chat" (green logo, VOICE ON).
 //             A second press within 0.5 s of the last accepted press is ignored and logged.
 //             Grok is never minimized or hidden, unless "Minimize Grok after hanging up" is on and the press was Hang up.
-//   F5 (Cmd+Shift+0): from any app while a Grok call is active (passes through otherwise). Reads Grok's own mute button via Accessibility. Tap toggles mic mute; hold (0.3 s or more) while muted = push-to-talk, muted again on release.
+//   F5 (Cmd+Shift+0): from any app while a Grok call is active (passes through otherwise). Reads Grok's own mute button via Accessibility. A tap toggles and stays. Hold (0.6 s or more) while muted, with push-to-talk on, talks while held and mutes on release. A tap while live mutes and stays muted.
 //   Wake word: with the setting on, "hey Grok" starts a voice chat when none is running (same path as F4), and unmutes a muted call.
 //             Listening pauses while the mic is live. On-device speech recognition only.
+//             "Hey" and "Grok" match as soon as both have been heard, even in separate partials.
+//             Sensitivity (Low / Normal / High, default Normal) boosts quiet speech for farther voices.
 //   Auto-close: end an idle voice chat after 1, 5, 10, 15, 30, 45 or 60 minutes (default 15). Never, or the switch off, does nothing.
 //
 // Flags: --dry              find buttons and log them but do not press or move windows
@@ -38,12 +40,43 @@ let VOICE_DELAY_LAUNCH = 0.6
 let OVERLAY_SECONDS = 1.6
 let MIC_OVERLAY_SECONDS = 1.2
 let PTT_RELEASE_SECONDS = 0.6
-let PTT_HOLD = 0.3
+let PTT_HOLD = 0.6   // a normal tap is about 0.25–0.4 s; 0.3 s treated those taps as holds
 let MINIMIZE_DELAY = 0.3
 let UNMUTE_VOLUME: Float32 = 0.75   // same default Hammerspoon restores to
 
 let GREEN = NSColor(srgbRed: 0.13, green: 0.77, blue: 0.37, alpha: 1)
 let RED = NSColor(srgbRed: 0.90, green: 0.20, blue: 0.20, alpha: 1)
+
+// How easily "hey Grok" triggers. Normal is the default: boost quiet speech so a normal voice
+// works from across a room, without treating everyday phrases like "a rock" as the wake word.
+enum WakeSensitivity: String, CaseIterable {
+    case low, normal, high
+
+    var title: String {
+        switch self {
+        case .low: return "Low"
+        case .normal: return "Normal"
+        case .high: return "High"
+        }
+    }
+
+    // Upper bound on the quiet-speech boost. Loud (arm's length) audio is not boosted.
+    var maxGain: Float {
+        switch self {
+        case .low: return 2
+        case .normal: return 10
+        case .high: return 18
+        }
+    }
+
+    var matchWindow: TimeInterval {
+        switch self {
+        case .low: return 1.1
+        case .normal: return 1.8
+        case .high: return 2.2
+        }
+    }
+}
 
 // MARK: - Logging
 
@@ -80,6 +113,15 @@ final class Settings: ObservableObject {
     @Published var startVoiceWhenF4Opens: Bool { didSet { d.set(startVoiceWhenF4Opens, forKey: "startVoiceWhenF4Opens") } }
     @Published var overlayScale: Double { didSet { d.set(overlayScale, forKey: "overlayScale") } }
     @Published var wakeWordEnabled: Bool { didSet { d.set(wakeWordEnabled, forKey: "wakeWordEnabled"); WakeWord.shared.update() } }
+    @Published var wakeSensitivity: WakeSensitivity {
+        didSet {
+            d.set(wakeSensitivity.rawValue, forKey: "wakeSensitivity")
+            if oldValue != wakeSensitivity {
+                log("wake word sensitivity: \(wakeSensitivity.title)")
+                WakeWord.shared.applySensitivity(wakeSensitivity)
+            }
+        }
+    }
     // Auto-close an idle Grok voice chat. Minutes is 1, 5, 10, 15, 30, 45, 60, or 0 (Never). The switch and Never both turn it off.
     @Published var autoCloseEnabled: Bool {
         didSet {
@@ -109,6 +151,7 @@ final class Settings: ObservableObject {
                               "overlaysEnabled": true, "minimizeAfterHangUp": false,
                               "startVoiceWhenF4Opens": true, "wakeWordEnabled": true,
                               "autoCloseEnabled": true, "autoCloseMinutes": 15,
+                              "wakeSensitivity": "normal",
                               "overlayScale": 1.0])
         useF4F5PrimaryHotkeys = d.bool(forKey: "useF4F5PrimaryHotkeys")
         f4F5WarningConfirmed = d.bool(forKey: "f4F5WarningConfirmed")
@@ -121,6 +164,13 @@ final class Settings: ObservableObject {
         startVoiceWhenF4Opens = d.bool(forKey: "startVoiceWhenF4Opens")
         overlayScale = min(3.0, max(0.5, d.double(forKey: "overlayScale")))
         wakeWordEnabled = d.bool(forKey: "wakeWordEnabled")
+        let storedSens = d.string(forKey: "wakeSensitivity") ?? "normal"
+        if let sens = WakeSensitivity(rawValue: storedSens) {
+            wakeSensitivity = sens
+        } else {
+            wakeSensitivity = .normal
+            d.set(WakeSensitivity.normal.rawValue, forKey: "wakeSensitivity")
+        }
         autoCloseEnabled = d.bool(forKey: "autoCloseEnabled")
         let allowedClose = Set(AUTO_CLOSE_MINUTES)
         let storedClose = d.integer(forKey: "autoCloseMinutes")
@@ -162,13 +212,25 @@ final class Settings: ObservableObject {
         log("F4 & F5 primary hotkeys: warning cancelled, stays off")
     }
 
-    // Restores overlay size, the F4 "start voice" option, and auto-close (on, 15 minutes).
+    // Restores overlay size, the F4 "start voice" option, auto-close (on, 15 minutes), and wake sensitivity (Normal).
     func resetDisplayDefaults() {
         startVoiceWhenF4Opens = true
         overlayScale = 1.0
         autoCloseEnabled = true
         autoCloseMinutes = 15
+        wakeSensitivity = .normal
         log("settings: reset to defaults")
+    }
+
+    func logStartupVoiceSettings() {
+        log("wake word sensitivity: \(wakeSensitivity.title)")
+        if autoCloseEnabled && autoCloseMinutes > 0 {
+            log("auto-close: on, \(autoCloseDurationPhrase(autoCloseMinutes))")
+        } else if autoCloseEnabled {
+            log("auto-close: off (never)")
+        } else {
+            log("auto-close: off")
+        }
     }
 
     func refreshStatus() {
@@ -682,22 +744,73 @@ func grokRoot() -> AXUIElement? {
     return root
 }
 
-// Bring Grok Bot forward: launch if needed, unhide, unminimize its windows, activate it.
+func grokAppURL() -> URL? {
+    NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.anysphere.sand")
+        ?? (FileManager.default.fileExists(atPath: "/Applications/Grok Bot.app") ? URL(fileURLWithPath: "/Applications/Grok Bot.app") : nil)
+}
+
+// Ask a running app to open its window again (it may be hidden, on another Space, or running with no window).
+func reopenRunningApp(_ app: NSRunningApplication) {
+    var pid = app.processIdentifier
+    var target = AEDesc()
+    guard AECreateDesc(typeKernelProcessID, &pid, MemoryLayout<pid_t>.size, &target) == noErr else { return }
+    defer { AEDisposeDesc(&target) }
+    var event = AppleEvent()
+    guard AECreateAppleEvent(kCoreEventClass, kAEReopenApplication, &target, AEReturnID(kAutoGenerateReturnID), AETransactionID(kAnyTransactionID), &event) == noErr else { return }
+    defer { AEDisposeDesc(&event) }
+    AESendMessage(&event, nil, AESendMode(kAENoReply), kAEDefaultTimeout)
+}
+
+func activateGrokApplication() {
+    guard let url = grokAppURL() else { log("  Grok Bot.app not found"); return }
+    let cfg = NSWorkspace.OpenConfiguration()
+    cfg.activates = true
+    NSWorkspace.shared.openApplication(at: url, configuration: cfg) { _, err in
+        if let err { log("  activate Grok failed: \(err.localizedDescription)") }
+    }
+}
+
+var lastGrokReveal = Date.distantPast
+var grokReopenAttempted = false
+
+// Unhide, raise every window, and if there is no window, reopen the app so Start voice chat can be found
+// even when Grok is behind another app, minimized, hidden, or on another Space.
+func revealGrokUI(reason: String) {
+    guard let app = grokBotApp() else { return }
+    lastGrokReveal = Date()
+    if app.isHidden { app.unhide() }
+    let root = AXUIElementCreateApplication(app.processIdentifier)
+    AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    AXUIElementSetAttributeValue(root, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    let windows = axWindows(root)
+    if windows.isEmpty {
+        if !grokReopenAttempted {
+            grokReopenAttempted = true
+            log("  Grok has no window (\(reason)); reopening it")
+            reopenRunningApp(app)
+            activateGrokApplication()
+        }
+    } else {
+        if reason == "voice" {
+            log("  bringing Grok forward (\(windows.count) window\(windows.count == 1 ? "" : "s"))")
+        }
+        for w in windows {
+            AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+            AXUIElementPerformAction(w, kAXRaiseAction as CFString)
+            AXUIElementSetAttributeValue(w, kAXMainAttribute as CFString, kCFBooleanTrue)
+        }
+    }
+    app.activate(options: [.activateAllWindows])
+}
+
+// Bring Grok Bot forward: launch if needed, otherwise reveal the window it already has.
 func bringGrokForward() -> Bool {
     if DRY { log("  (dry) would bring Grok Bot forward"); return grokBotApp() != nil }
-    if let app = grokBotApp() {
-        if app.isHidden { app.unhide() }
-        let root = AXUIElementCreateApplication(app.processIdentifier)
-        for w in axWindows(root) where axBool(w, kAXMinimizedAttribute as String) {
-            AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
-        }
-        app.activate(options: [.activateAllWindows])
+    if grokBotApp() != nil {
+        revealGrokUI(reason: "voice")
         return true
     }
-    guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.anysphere.sand")
-            ?? (FileManager.default.fileExists(atPath: "/Applications/Grok Bot.app") ? URL(fileURLWithPath: "/Applications/Grok Bot.app") : nil) else {
-        log("  Grok Bot.app not found"); return false
-    }
+    guard let url = grokAppURL() else { log("  Grok Bot.app not found"); return false }
     let cfg = NSWorkspace.OpenConfiguration()
     cfg.activates = true
     NSWorkspace.shared.openApplication(at: url, configuration: cfg) { _, err in
@@ -735,15 +848,32 @@ func findVoiceButton() -> ButtonHit? {
         for c in axChildren(el) { walk(c, depth + 1) }
     }
     walk(root, 0)
+    if hang == nil && start == nil {
+        n = 0
+        for w in axWindows(root) {
+            walk(w, 1)
+            if hang != nil { break }
+        }
+    }
     if let hang { return ButtonHit(el: hang, label: "Hang up") }
     if let start { return ButtonHit(el: start, label: "Start voice chat") }
     return nil
 }
 
-func press(_ el: AXUIElement) {
-    if DRY { log("  (dry) not pressed"); return }
+@discardableResult
+func press(_ el: AXUIElement) -> Bool {
+    if DRY { log("  (dry) not pressed"); return true }
     let r = AXUIElementPerformAction(el, kAXPressAction as CFString)
-    if r != .success { log("  AXPress failed: \(r.rawValue)") }
+    if r != .success { log("  AXPress failed: \(r.rawValue)"); return false }
+    return true
+}
+
+// A call is up once Hang up is showing, or the in-call mic button exists, even if the
+// Start voice chat label has not flipped yet.
+func voiceAppearsOn() -> Bool {
+    if findVoiceButton()?.label == "Hang up" { return true }
+    if findMuteToggle() != nil { return true }
+    return false
 }
 
 
@@ -832,11 +962,13 @@ func startGrokVoice(reason: String = "F4 pressed", forcePress: Bool = false) {
     f4WasFront = running && grokIsFrontmost()
     f4PressTime = Date()
     f4FoundLogged = false
+    grokReopenAttempted = false
     lastGrokTap = Date()
     log(reason + (running ? "" : " (Grok Bot not running, launching)") + (f4WasFront ? "" : " (Grok was not in front)") + (DRY ? " (dry)" : ""))
-    // Bring Grok Bot forward (launch if needed, unhide, unminimize, activate), then act.
+    // Reveal Grok even when it is hidden, minimized, behind another app, or on another Space, then act.
     _ = bringGrokForward()
-    waitForVoiceButton(deadline: Date().addingTimeInterval(running ? 3.0 : 20.0), firstDelay: 0)   // poll right away, every 50 ms
+    // A running app whose window was hidden can take longer than a launch to expose its buttons.
+    waitForVoiceButton(deadline: Date().addingTimeInterval(running ? 8.0 : 20.0), firstDelay: 0)
 }
 
 func buttonEnabled(_ el: AXUIElement) -> Bool {
@@ -849,13 +981,16 @@ func buttonEnabled(_ el: AXUIElement) -> Bool {
 // Grok is frontmost, and the button is enabled.
 func waitForVoiceButton(deadline: Date, firstDelay: Double) {
     DispatchQueue.main.asyncAfter(deadline: .now() + firstDelay) {
+        if findVoiceButton() == nil && grokBotApp() != nil && Date().timeIntervalSince(lastGrokReveal) > 0.45 {
+            revealGrokUI(reason: "still no voice button")
+        }
         let hit = findVoiceButton()
         let ready = hit != nil && (DRY || (grokIsFrontmost() && buttonEnabled(hit!.el)))
         guard ready, let hit else {
             if Date() < deadline { waitForVoiceButton(deadline: deadline, firstDelay: 0.05); return }
             guard let hit else {
                 f4InProgress = false
-                log("  target: none found, doing nothing" + (grokBotApp() == nil ? " (Grok Bot not running)" : "") + (DRY ? " (dry)" : ""))
+                log("  target: none found, doing nothing" + (grokBotApp() == nil ? " (Grok Bot not running)" : " (Grok is running but its voice button never appeared)") + (DRY ? " (dry)" : ""))
                 return
             }
             log("  Grok not frontmost or button not enabled yet, pressing anyway")
@@ -874,7 +1009,7 @@ func settleThenPress(_ hit: ButtonHit) {
     let settle = f4WasFront ? 0.0 : 0.2
     DispatchQueue.main.asyncAfter(deadline: .now() + settle) {
         // Re-read right before pressing.
-        var h = findVoiceButton() ?? hit
+        let h = findVoiceButton() ?? hit
         if f4ColdLaunch && h.label == "Hang up" {
             log("  cold launch shows Hang up already, not pressing")
             overlay.showGrok(on: true)
@@ -890,48 +1025,78 @@ func settleThenPress(_ hit: ButtonHit) {
         let turningOn = h.label == "Start voice chat"
         log("  target: \(h.label) -> \(turningOn ? "VOICE ON" : "VOICE OFF")" + (DRY ? " (dry)" : ""))
         if turningOn { unmuteMicIfMuted() }
-        press(h.el)
-        log("  pressed \"\(h.label)\" at " + msSinceF4() + " after F4" + (settle > 0 ? " (after 200 ms settle)" : ""))
+        let accepted = press(h.el)
+        log("  pressed \"\(h.label)\" at " + msSinceF4() + " after F4" + (settle > 0 ? " (after 200 ms settle)" : "") + (accepted ? "" : " (press failed)"))
         if DRY {
             overlay.showGrok(on: turningOn)
             f4InProgress = false
             return
         }
-        verifyVoice(turningOn: turningOn, retried: false, deadline: Date().addingTimeInterval(1.5))
+        // A successful Start press must not be repeated: Grok can take a few seconds to flip the
+        // button, and a second press toggles the call off. Retry only when the press itself failed.
+        let wait: TimeInterval = turningOn && accepted ? 4.0 : 2.0
+        verifyVoice(turningOn: turningOn, allowRetry: !accepted, deadline: Date().addingTimeInterval(wait))
     }
 }
 
-// After pressing, poll for the opposite button. Turning on: wait for "Hang up". Hanging up: wait for "Start voice chat".
-func verifyVoice(turningOn: Bool, retried: Bool, deadline: Date) {
+func finishVoice(turningOn: Bool, on: Bool, confirmed: Bool) {
+    let finalLabel = findVoiceButton()?.label
+    log("  confirmed at " + msSinceF4() + " after F4")
+    log("  result: \(finalLabel ?? "no voice button") -> \(on ? "VOICE ON" : "VOICE OFF")" + (confirmed ? "" : " (not confirmed)"))
+    overlay.showGrok(on: on)
+    f4InProgress = false
+    LiveBadge.shared.refreshSoon()
+    if !on && !turningOn && Settings.shared.minimizeAfterHangUp {
+        DispatchQueue.main.asyncAfter(deadline: .now() + MINIMIZE_DELAY) { minimizeGrokWindows() }
+    }
+}
+
+// After pressing, poll for the real call state. Turning on: Hang up, or the in-call mic button.
+// Hanging up: "Start voice chat". A second Start press is only allowed when the first press failed
+// and the call is still clearly off.
+func verifyVoice(turningOn: Bool, allowRetry: Bool, deadline: Date) {
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-        let label = findVoiceButton()?.label
-        let done = turningOn ? (label == "Hang up") : (label == "Start voice chat")
-        if !done && Date() < deadline {
-            verifyVoice(turningOn: turningOn, retried: retried, deadline: deadline)
+        if turningOn && voiceAppearsOn() {
+            finishVoice(turningOn: true, on: true, confirmed: true)
             return
         }
-        if !done && !retried {
-            // Only press again if the button still shows the state we meant to change.
-            if let again = findVoiceButton(), again.label == (turningOn ? "Start voice chat" : "Hang up") {
-                log("  retry: \(turningOn ? "voice did not start" : "voice did not end"), pressing \"\(again.label)\" again")
-                press(again.el)
-                verifyVoice(turningOn: turningOn, retried: true, deadline: Date().addingTimeInterval(1.5))
+        if !turningOn && findVoiceButton()?.label == "Start voice chat" {
+            finishVoice(turningOn: false, on: false, confirmed: true)
+            return
+        }
+        if Date() < deadline {
+            verifyVoice(turningOn: turningOn, allowRetry: allowRetry, deadline: deadline)
+            return
+        }
+        if allowRetry {
+            if turningOn {
+                if voiceAppearsOn() {
+                    log("  retry skipped: voice is already on")
+                    finishVoice(turningOn: true, on: true, confirmed: true)
+                    return
+                }
+                if let again = findVoiceButton(), again.label == "Start voice chat", findMuteToggle() == nil {
+                    log("  retry: first press failed and voice is still off, pressing \"Start voice chat\" again")
+                    let ok = press(again.el)
+                    verifyVoice(turningOn: true, allowRetry: false, deadline: Date().addingTimeInterval(ok ? 4.0 : 1.5))
+                    return
+                }
+                log("  retry skipped: not pressing Start voice chat again")
+            } else if let again = findVoiceButton(), again.label == "Hang up" {
+                log("  retry: voice did not end, pressing \"Hang up\" again")
+                _ = press(again.el)
+                verifyVoice(turningOn: false, allowRetry: false, deadline: Date().addingTimeInterval(2.0))
                 return
             }
+        } else if turningOn {
+            log("  voice still starting or the button has not flipped; not pressing Start voice chat again")
         }
-        // Overlay from the state actually read.
-        let finalLabel = findVoiceButton()?.label
-        let on: Bool
-        if finalLabel == "Hang up" { on = true }
-        else if finalLabel == "Start voice chat" { on = false }
-        else { on = turningOn && done }
-        log("  confirmed at " + msSinceF4() + " after F4")
-        log("  result: \(finalLabel ?? "no voice button") -> \(on ? "VOICE ON" : "VOICE OFF")" + (done ? "" : " (not confirmed)"))
-        overlay.showGrok(on: on)
-        f4InProgress = false
-        LiveBadge.shared.refreshSoon()
-        if !on && !turningOn && Settings.shared.minimizeAfterHangUp {
-            DispatchQueue.main.asyncAfter(deadline: .now() + MINIMIZE_DELAY) { minimizeGrokWindows() }
+        if turningOn {
+            let on = voiceAppearsOn()
+            finishVoice(turningOn: true, on: on, confirmed: on)
+        } else {
+            let off = findVoiceButton()?.label == "Start voice chat"
+            finishVoice(turningOn: false, on: !off, confirmed: off)
         }
     }
 }
@@ -960,7 +1125,9 @@ final class MicKey {
     var active = false          // this press was accepted (call active, state read)
     var holdWork: DispatchWorkItem?
     var down = false
-    var busyUntil = Date.distantPast   // ignore new presses until Grok's button has caught up
+    var talking = false         // push-to-talk unmuted this hold
+    var busyUntil = Date.distantPast
+    var ignoreUntil = Date.distantPast   // swallow a second F5 event from the same physical key
 
     func pressToggle(_ why: String) {
         guard let hit = findMuteToggle() else { log("  \(why): mute button gone, nothing pressed"); return }
@@ -969,33 +1136,54 @@ final class MicKey {
         log("  \(why): pressed \"\(hit.label)\"" + (r == .success ? "" : " (AXPress failed \(r.rawValue))"))
     }
 
+    func showAfterMicChange(pushToTalk: Bool) {
+        busyUntil = Date().addingTimeInterval(0.4)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            let after = readGrokMic()
+            let muted = after.map { $0.0 == .muted } ?? true
+            overlay.showMic(muted: muted, seconds: muted && pushToTalk ? PTT_RELEASE_SECONDS : MIC_OVERLAY_SECONDS)
+            log("F5 mic now " + describeMic(after))
+            LiveBadge.shared.refreshSoon()
+        }
+    }
+
     func onPress() {
         guard Settings.shared.f5Enabled else { return }
-        if down { return }   // ignore key repeats
+        if down { return }   // key repeat, or the dictation key and F5 both arriving for one press
+        if Date() < ignoreUntil { log("F5 ignored (duplicate key)"); return }
         if Date() < busyUntil { log("F5 pressed too soon after last change, ignored"); return }
-        down = true
-        active = false
         guard let (state, _) = readGrokMic() else {
             log("F5 pressed: " + describeMic(nil) + ", doing nothing")
             return
         }
+        down = true
         active = true
+        talking = false
+        ignoreUntil = Date().addingTimeInterval(0.45)
         AudioChatIdle.shared.noteInteraction("F5")
         pressTime = Date()
         wasMuted = state == .muted
         log("F5 pressed (front app \(frontmostID())): Grok mic is " + describeMic(readGrokMic()))
-        if wasMuted {
-            pressToggle("unmute")
-            LiveBadge.shared.apply(.live)
-            busyUntil = Date().addingTimeInterval(0.25)
-            overlay.showMic(muted: false)
-            LiveBadge.shared.refreshSoon()
-            holdWork?.cancel()
-            if Settings.shared.pttEnabled {
-                let w = DispatchWorkItem { overlay.showMic(muted: false, sublabel: "PUSH TO TALK", sticky: true) }
-                holdWork = w
-                DispatchQueue.main.asyncAfter(deadline: .now() + PTT_HOLD, execute: w)
+        holdWork?.cancel()
+        if wasMuted && Settings.shared.pttEnabled {
+            // Don't unmute yet. A normal tap (under 0.6 s) unmutes once on release and stays live.
+            // Only a longer hold becomes push-to-talk.
+            let w = DispatchWorkItem { [weak self] in
+                guard let self, self.down, self.wasMuted, !self.talking else { return }
+                self.talking = true
+                self.pressToggle("push-to-talk")
+                LiveBadge.shared.apply(.live)
+                overlay.showMic(muted: false, sublabel: "PUSH TO TALK", sticky: true)
+                LiveBadge.shared.refreshSoon()
             }
+            holdWork = w
+            DispatchQueue.main.asyncAfter(deadline: .now() + PTT_HOLD, execute: w)
+        } else if !wasMuted {
+            // Mic is live. Mute now and leave it muted when the key comes up.
+            pressToggle("mute")
+            LiveBadge.shared.apply(.muted)
+            overlay.showMic(muted: true)
+            LiveBadge.shared.refreshSoon()
         }
     }
 
@@ -1021,34 +1209,37 @@ final class MicKey {
         guard down else { return }
         down = false
         holdWork?.cancel(); holdWork = nil
+        // A second F5 event (dictation key plus F5) arrives just after the first and would undo the toggle.
+        ignoreUntil = Date().addingTimeInterval(0.35)
         guard active else { return }
         active = false
         AudioChatIdle.shared.noteInteraction("F5 release")
         guard Settings.shared.f5Enabled else { return }
         let held = Date().timeIntervalSince(pressTime)
-        if wasMuted && (held < PTT_HOLD || !Settings.shared.pttEnabled) {
-            log("F5 tap: stays live; Grok mic is " + describeMic(readGrokMic()))
-            LiveBadge.shared.refreshSoon()
+        if talking {
+            // Deliberate push-to-talk hold: mute again on release. A tap never reaches here.
+            let now = readGrokMic()
+            if let (st, _) = now, st == .live {
+                pressToggle("mute")
+                LiveBadge.shared.apply(.muted)
+            } else {
+                log("  push-to-talk release: Grok mic is " + describeMic(now) + ", not pressing")
+            }
+            log(String(format: "F5 released (push-to-talk, held %.0f ms)", held * 1000))
+            showAfterMicChange(pushToTalk: true)
             return
         }
-        // Tap while live, or end of push-to-talk: mute, based on the state read now.
-        let now = readGrokMic()
-        if let (st, _) = now, st == .live {
-            pressToggle("mute")
-            LiveBadge.shared.apply(.muted)
-        } else {
-            log("  mute: Grok mic is " + describeMic(now) + ", not pressing")
+        if wasMuted {
+            // Short tap while muted: unmute once and stay live. Do not press again.
+            pressToggle("unmute")
+            LiveBadge.shared.apply(.live)
+            log(String(format: "F5 tap: unmute, stays live (held %.0f ms)", held * 1000))
+            showAfterMicChange(pushToTalk: false)
+            return
         }
-        let endOfPTT = wasMuted && held >= PTT_HOLD && Settings.shared.pttEnabled
-        busyUntil = Date().addingTimeInterval(0.4)
-        // Read Grok's button again and drive the overlay and log from what it really shows.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-            let after = readGrokMic()
-            let muted = after.map { $0.0 == .muted } ?? true
-            overlay.showMic(muted: muted, seconds: muted && endOfPTT ? PTT_RELEASE_SECONDS : MIC_OVERLAY_SECONDS)
-            log("F5 released" + (endOfPTT ? " (end of push-to-talk)" : "") + "; Grok mic now " + describeMic(after))
-            LiveBadge.shared.refreshSoon()
-        }
+        // Started live and already muted on key down. Release must not turn the mic back on.
+        log(String(format: "F5 tap: mute, stays muted (held %.0f ms)", held * 1000))
+        showAfterMicChange(pushToTalk: false)
     }
 }
 
@@ -1434,6 +1625,35 @@ struct AutoCloseChoices: View {
     }
 }
 
+struct WakeSensitivityChoices: View {
+    @ObservedObject var s = Settings.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Wake word sensitivity").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.white)
+            Text("Normal is the default. It boosts quiet speech so a normal voice can work from across a room, and it still ignores phrases like \"a rock\". High also accepts \"grok\" after any short word. Low is for close, clear speech.")
+                .font(.system(size: 11.5)).foregroundStyle(UI.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 6) {
+                ForEach(WakeSensitivity.allCases, id: \.self) { level in
+                    let on = s.wakeSensitivity == level
+                    Button(level.title) { s.wakeSensitivity = level }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11.5, weight: on ? .semibold : .medium))
+                        .foregroundStyle(Color.white.opacity(on ? 1 : 0.78))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(on ? UI.accent : Color.white.opacity(0.08)))
+                        .overlay(Capsule().stroke(Color.white.opacity(on ? 0 : 0.10), lineWidth: 1))
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+}
+
 struct SectionLabel: View {
     let text: String
     var body: some View {
@@ -1496,6 +1716,70 @@ func matchesWake(_ heard: String) -> Bool {
     return false
 }
 
+struct WakeTok { var word: String; var at: Date }
+
+// How many leading words of `incoming` are already the tail of `recent` (a growing partial).
+// Nil when this partial is a new fragment, such as "Hey" followed later by "Grok".
+func hypothesisOverlap(_ recent: [String], _ incoming: [String]) -> Int? {
+    let maxLen = min(recent.count, incoming.count)
+    guard maxLen > 0 else { return nil }
+    for len in stride(from: maxLen, through: 1, by: -1) {
+        if Array(recent.suffix(len)) == Array(incoming.prefix(len)) { return len }
+    }
+    return nil
+}
+
+func gluedMatches(_ word: String, _ sensitivity: WakeSensitivity) -> Bool {
+    for (prefix, strong) in GLUED_HEY where word.hasPrefix(prefix) && word.count > prefix.count {
+        let rest = String(word.dropFirst(prefix.count))
+        if sensitivity == .low { return strong && GROK_STRONG.contains(rest) }
+        if strong && (GROK_STRONG.contains(rest) || GROK_WEAK.contains(rest)) { return true }
+        if !strong && GROK_STRONG.contains(rest) { return true }
+        return false
+    }
+    return false
+}
+
+func pairMatches(_ hey: String, _ grok: String, _ sensitivity: WakeSensitivity) -> Bool {
+    if sensitivity == .low { return HEY_STRONG.contains(hey) && GROK_STRONG.contains(grok) }
+    return wakePair(hey: hey, grok: grok)
+}
+
+// Match "hey" then "grok" across the recent word list, including words that arrived in different partials.
+// Normal also accepts a lone strong "grok" when nothing else was heard in the window, which is what a
+// far microphone often returns. It does not accept "a rock" or "grok" inside a sentence.
+func wakeMatch(_ words: [WakeTok], sensitivity: WakeSensitivity, now: Date) -> String? {
+    let window = sensitivity.matchWindow
+    let maxBetween: Int
+    switch sensitivity {
+    case .low: maxBetween = 0
+    case .normal: maxBetween = 1
+    case .high: maxBetween = 3
+    }
+    let live = words.filter { now.timeIntervalSince($0.at) <= window + 0.05 }
+    for i in live.indices {
+        let g = live[i]
+        if gluedMatches(g.word, sensitivity) { return g.word }
+        let start = max(0, i - (maxBetween + 1))
+        if start < i {
+            for j in stride(from: i - 1, through: start, by: -1) {
+                let h = live[j]
+                if g.at.timeIntervalSince(h.at) > window { break }
+                if pairMatches(h.word, g.word, sensitivity) { return "\(h.word) \(g.word)" }
+                if sensitivity == .high && (GROK_STRONG.contains(g.word) || GROK_WEAK.contains(g.word))
+                    && h.word.count <= 10 && i - j <= 2 {
+                    return "\(h.word) \(g.word)"
+                }
+            }
+        }
+        if sensitivity != .low && GROK_STRONG.contains(g.word) {
+            let before = live.contains { $0.at < g.at && g.at.timeIntervalSince($0.at) <= window }
+            if !before { return g.word }
+        }
+    }
+    return nil
+}
+
 func wakeWordSelfCheck() {
     let yes = ["hey Grok", "Hey, Grok!", "hey brock", "hey rock", "a grok", "hi grok", "heygrok", "hay grok",
                "hey grock", "ok grok", "hey, grok."]
@@ -1503,6 +1787,21 @@ func wakeWordSelfCheck() {
               "i want a grog", "grow up", "ok grow", "hi rock and roll", "a brock"]
     for s in yes where !matchesWake(s) { log("wake word self-check FAIL expected match: \"\(s)\"") }
     for s in no where matchesWake(s) { log("wake word self-check FAIL expected miss: \"\(s)\"") }
+    let t0 = Date(timeIntervalSince1970: 1_000_000)
+    func tok(_ w: String, _ dt: TimeInterval) -> WakeTok { WakeTok(word: w, at: t0.addingTimeInterval(dt)) }
+    let now = t0.addingTimeInterval(1.0)
+    let split = wakeMatch([tok("hey", 0.2), tok("grok", 0.7)], sensitivity: .normal, now: now)
+    if split == nil { log("wake word self-check FAIL split partials did not match") }
+    let late = wakeMatch([tok("hey", 0.0), tok("grok", 0.9)], sensitivity: .normal, now: t0.addingTimeInterval(5))
+    if late != nil { log("wake word self-check FAIL stale hey+grok matched") }
+    let sentence = wakeMatch([tok("the", 0.2), tok("weather", 0.4), tok("is", 0.6), tok("grok", 0.8)], sensitivity: .normal, now: now)
+    if sentence != nil { log("wake word self-check FAIL grok inside a sentence matched") }
+    let alone = wakeMatch([tok("grok", 0.5)], sensitivity: .normal, now: now)
+    if alone == nil { log("wake word self-check FAIL lone grok did not match at normal") }
+    let rock = wakeMatch([tok("a", 0.4), tok("rock", 0.6)], sensitivity: .normal, now: now)
+    if rock != nil { log("wake word self-check FAIL a rock matched at normal") }
+    let lowRock = wakeMatch([tok("hey", 0.4), tok("rock", 0.6)], sensitivity: .low, now: now)
+    if lowRock != nil { log("wake word self-check FAIL hey rock matched at low") }
 }
 
 final class WakeWord {
@@ -1523,6 +1822,36 @@ final class WakeWord {
     var buffers = 0
     var levelTimer: Timer?
     var configObserver: NSObjectProtocol?
+    var heardWords: [WakeTok] = []
+    var sensitivity: WakeSensitivity = .normal
+    var maxGain: Float = 10
+
+    func applySensitivity(_ s: WakeSensitivity) {
+        sensitivity = s
+        lock.lock()
+        maxGain = s.maxGain
+        lock.unlock()
+    }
+
+    // Keep words from earlier partials. "Hey" then "Grok" a moment later matches immediately,
+    // instead of waiting until the recognizer glues them into one phrase.
+    func noteHeard(_ heard: String) -> String? {
+        let incoming = normalizePhrase(heard).split(separator: " ").map(String.init)
+        guard !incoming.isEmpty else { return nil }
+        let now = Date()
+        let recent = Array(heardWords.suffix(16).map(\.word))
+        if let keep = hypothesisOverlap(recent, incoming) {
+            for w in incoming.dropFirst(keep) { heardWords.append(WakeTok(word: w, at: now)) }
+        } else {
+            for w in incoming {
+                if let last = heardWords.last, last.word == w, now.timeIntervalSince(last.at) < 0.25 { continue }
+                heardWords.append(WakeTok(word: w, at: now))
+            }
+        }
+        let cutoff = now.addingTimeInterval(-3)
+        heardWords.removeAll { $0.at < cutoff }
+        return wakeMatch(heardWords, sensitivity: sensitivity, now: now)
+    }
 
     // Listen while enabled and the mic is not live: no call (start one) or a muted call (unmute).
     // An unmuted call pauses recognition so it doesn't sit on the open microphone.
@@ -1579,8 +1908,9 @@ final class WakeWord {
             self.lock.lock()
             self.peak = max(self.peak, p); self.buffers += 1
             let r = self.request
+            let gain = self.maxGain
             self.lock.unlock()
-            r?.append(buf)
+            r?.append(boostedForRecognition(buf, maxGain: gain))
             AudioChatIdle.shared.noteAudioPeak(p)
         }
         engine.prepare()
@@ -1591,8 +1921,9 @@ final class WakeWord {
             return
         }
         listening = true
+        heardWords = []
         let mode = LiveBadge.shared.state == .muted ? "muted call" : "no call"
-        log("wake word: listening for \"hey Grok\" (\(mode)) on \(dev) (\(Int(format.sampleRate)) Hz, \(format.channelCount) ch, on-device)")
+        log("wake word: listening for \"hey Grok\" (\(mode)) on \(dev) (\(Int(format.sampleRate)) Hz, \(format.channelCount) ch, on-device, sensitivity \(sensitivity.title))")
         if configObserver == nil {
             configObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
                 guard let self, self.listening else { return }
@@ -1633,8 +1964,11 @@ final class WakeWord {
                         self.lastPartial = heard
                         log("wake word heard: \"\(heard)\"")
                     }
-                    let alts = result.transcriptions.prefix(3).map { $0.formattedString }
-                    if let hit = alts.first(where: matchesWake) { self.fire(hit); return }
+                    if let hit = self.noteHeard(heard) { self.fire(hit); return }
+                    if self.sensitivity != .low {
+                        let alts = result.transcriptions.prefix(3).map { $0.formattedString }
+                        if let alt = alts.first(where: matchesWake) { self.fire(alt); return }
+                    }
                     if result.isFinal { self.newTask(reason: "final"); return }
                 }
                 if let error {
@@ -1699,8 +2033,42 @@ final class WakeWord {
         lock.lock(); let r = request; request = nil; lock.unlock()
         r?.endAudio()
         task?.cancel(); task = nil
+        heardWords = []
         log("wake word: stopped listening (\(reason))")
     }
+}
+
+// Quiet speech is lifted toward a normal level. Audio that is already loud (arm's length) is left alone,
+// so a close "hey Grok" is not clipped. Silence under the noise gate is not boosted into phantom words.
+func boostedForRecognition(_ buf: AVAudioPCMBuffer, maxGain: Float) -> AVAudioPCMBuffer {
+    guard maxGain > 1.01, let src = buf.floatChannelData else { return buf }
+    let n = Int(buf.frameLength)
+    let chans = Int(buf.format.channelCount)
+    guard n > 0, chans > 0 else { return buf }
+    var peak: Float = 0
+    for c in 0..<chans {
+        let samples = src[c]
+        var i = 0
+        while i < n {
+            peak = max(peak, abs(samples[i]))
+            i += 4
+        }
+    }
+    if peak < 0.008 || peak >= 0.2 { return buf }
+    let gain = min(maxGain, 0.24 / max(peak, 0.0001))
+    guard gain > 1.05 else { return buf }
+    guard let copy = AVAudioPCMBuffer(pcmFormat: buf.format, frameCapacity: buf.frameCapacity) else { return buf }
+    copy.frameLength = buf.frameLength
+    guard let dst = copy.floatChannelData else { return buf }
+    for c in 0..<chans {
+        let samples = src[c]
+        let out = dst[c]
+        for i in 0..<n {
+            let y = samples[i] * gain
+            out[i] = y > 1 ? 1 : (y < -1 ? -1 : y)
+        }
+    }
+    return copy
 }
 
 // MARK: - Auto-close idle voice chats
@@ -1944,11 +2312,11 @@ struct SettingsView: View {
                            isOn: $s.f4Enabled)
                 RowDivider()
                 SettingRow(symbol: "mic.fill", title: "F5 microphone",
-                           detail: "Tap F5 to mute or unmute Grok's mic from any app during a call. Click the menu-bar icon to do the same.",
+                           detail: "Tap F5 to mute or unmute. A tap stays there. Click the menu-bar icon to do the same.",
                            isOn: $s.f5Enabled)
                 RowDivider(inset: 84)
                 SettingRow(symbol: "hand.tap.fill", title: "Push-to-talk",
-                           detail: "Hold F5 to talk while muted; release to mute again.",
+                           detail: "Hold F5 about half a second while muted to talk; release to mute again. A shorter tap just unmutes.",
                            indented: true, disabled: !s.f5Enabled, isOn: $s.pttEnabled)
             }
 
@@ -1971,6 +2339,8 @@ struct SettingsView: View {
                            isOn: $s.autoCloseEnabled)
                 RowDivider()
                 AutoCloseChoices()
+                RowDivider()
+                WakeSensitivityChoices()
                 RowDivider()
                 SettingRow(symbol: "minus.rectangle", title: "Minimize Grok after hanging up",
                            detail: "When on, Grok minimizes after F4 ends a voice chat.",
@@ -2262,6 +2632,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Settings.shared.accessibilityOK = trusted
         log("Grok Voice started" + (DRY ? " (dry mode)" : "") + "; accessibility=" + (trusted ? "granted" : "NOT granted"))
         wakeWordSelfCheck()
+        WakeWord.shared.applySensitivity(Settings.shared.wakeSensitivity)
+        Settings.shared.logStartupVoiceSettings()
         Hotkeys.shared.installHandler()
         Hotkeys.shared.apply()
         LiveBadge.shared.start()
