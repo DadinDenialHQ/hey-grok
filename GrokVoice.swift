@@ -868,6 +868,68 @@ func press(_ el: AXUIElement) -> Bool {
     return true
 }
 
+func focusedWindowLabel() -> String {
+    guard let app = NSWorkspace.shared.frontmostApplication else { return "none" }
+    let root = AXUIElementCreateApplication(app.processIdentifier)
+    var ref: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(root, kAXFocusedWindowAttribute as CFString, &ref) == .success, let ref else { return "none" }
+    guard CFGetTypeID(ref) == AXUIElementGetTypeID() else { return "none" }
+    let win = ref as! AXUIElement
+    let title = (axString(win, kAXTitleAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    return title.isEmpty ? "(untitled)" : title
+}
+
+func axCGPoint(_ el: AXUIElement, _ attr: String) -> CGPoint? {
+    var ref: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(el, attr as CFString, &ref) == .success, let ref else { return nil }
+    guard CFGetTypeID(ref) == AXValueGetTypeID() else { return nil }
+    let value = ref as! AXValue
+    guard AXValueGetType(value) == .cgPoint else { return nil }
+    var point = CGPoint.zero
+    guard AXValueGetValue(value, .cgPoint, &point) else { return nil }
+    return point
+}
+
+func axCGSize(_ el: AXUIElement, _ attr: String) -> CGSize? {
+    var ref: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(el, attr as CFString, &ref) == .success, let ref else { return nil }
+    guard CFGetTypeID(ref) == AXValueGetTypeID() else { return nil }
+    let value = ref as! AXValue
+    guard AXValueGetType(value) == .cgSize else { return nil }
+    var size = CGSize.zero
+    guard AXValueGetValue(value, .cgSize, &size) else { return nil }
+    return size
+}
+
+// kAXPosition is top-left of the desktop. CGEvent positions are bottom-left of the main display.
+func quartzPoint(fromAX point: CGPoint) -> CGPoint {
+    let top = NSScreen.screens.map { $0.frame.maxY }.max() ?? point.y
+    return CGPoint(x: point.x, y: top - point.y)
+}
+
+func clickAXElementCenter(_ el: AXUIElement) {
+    guard let origin = axCGPoint(el, kAXPositionAttribute),
+          let size = axCGSize(el, kAXSizeAttribute),
+          size.width > 1, size.height > 1 else {
+        log("  mouse fallback: no AX frame, not clicking")
+        return
+    }
+    let axCenter = CGPoint(x: origin.x + size.width / 2, y: origin.y + size.height / 2)
+    let point = quartzPoint(fromAX: axCenter)
+    log(String(format: "  mouse fallback: click at %.0f,%.0f (ax center %.0f,%.0f size %.0fx%.0f)",
+               point.x, point.y, axCenter.x, axCenter.y, size.width, size.height))
+    let source = CGEventSource(stateID: .hidSystemState)
+    guard let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left),
+          let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
+          let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) else {
+        log("  mouse fallback: could not create click event")
+        return
+    }
+    move.post(tap: .cghidEventTap)
+    down.post(tap: .cghidEventTap)
+    up.post(tap: .cghidEventTap)
+}
+
 // A call is up once Hang up is showing, or the in-call mic button exists, even if the
 // Start voice chat label has not flipped yet.
 func voiceAppearsOn() -> Bool {
@@ -946,7 +1008,29 @@ var f4FoundLogged = false
 var f4InProgress = false   // true from a voice action until its result is confirmed
 var voiceForcesPress = false   // wake word and auto-close always press; F4 may only bring Grok forward
 var f4ColdLaunch = false
+var voicePressTime = Date.distantPast
+var voiceClickFallbackUsed = false
+// While this is in the future and no call is up, the wake listener stays off so it does not
+// take the microphone while Grok Bot is opening its own.
+var wakeHoldUntil = Date.distantPast
 func msSinceF4() -> String { String(format: "%.0f ms", Date().timeIntervalSince(f4PressTime) * 1000) }
+
+func holdWakeMicForVoiceStart() {
+    wakeHoldUntil = Date().addingTimeInterval(8)
+    log("wake word: holding mic until the call is live or 8 s")
+}
+
+func wakeMicHeldForVoiceStart() -> Bool {
+    if LiveBadge.shared.state != .none {
+        wakeHoldUntil = .distantPast
+        return false
+    }
+    if Date() >= wakeHoldUntil {
+        wakeHoldUntil = .distantPast
+        return false
+    }
+    return true
+}
 
 // Shared start/end path. F4 toggles. The wake word passes forcePress so it always starts a call.
 // Auto-close passes forcePress so it always hangs up, even when "Start voice when F4 opens Grok" is off.
@@ -956,6 +1040,7 @@ func startGrokVoice(reason: String = "F4 pressed", forcePress: Bool = false) {
         return
     }
     voiceForcesPress = forcePress
+    voiceClickFallbackUsed = false
     let running = grokBotApp() != nil
     f4ColdLaunch = !running
     f4InProgress = true
@@ -1024,7 +1109,9 @@ func settleThenPress(_ hit: ButtonHit) {
         }
         let turningOn = h.label == "Start voice chat"
         log("  target: \(h.label) -> \(turningOn ? "VOICE ON" : "VOICE OFF")" + (DRY ? " (dry)" : ""))
+        log("  press context: frontmost \(frontmostID()), focused window \"\(focusedWindowLabel())\"")
         if turningOn { unmuteMicIfMuted() }
+        voicePressTime = Date()
         let accepted = press(h.el)
         log("  pressed \"\(h.label)\" at " + msSinceF4() + " after F4" + (settle > 0 ? " (after 200 ms settle)" : "") + (accepted ? "" : " (press failed)"))
         if DRY {
@@ -1059,6 +1146,14 @@ func verifyVoice(turningOn: Bool, allowRetry: Bool, deadline: Date) {
         if turningOn && voiceAppearsOn() {
             finishVoice(turningOn: true, on: true, confirmed: true)
             return
+        }
+        if turningOn && !voiceClickFallbackUsed && Date().timeIntervalSince(voicePressTime) >= 2.5 {
+            voiceClickFallbackUsed = true
+            if grokIsFrontmost(), let btn = findVoiceButton(), btn.label == "Start voice chat" {
+                clickAXElementCenter(btn.el)
+            } else {
+                log("  mouse fallback skipped: frontmost \(frontmostID()), button \(findVoiceButton()?.label ?? "none")")
+            }
         }
         if !turningOn && findVoiceButton()?.label == "Start voice chat" {
             finishVoice(turningOn: false, on: false, confirmed: true)
@@ -1858,12 +1953,13 @@ final class WakeWord {
     func update() {
         DispatchQueue.main.async {
             let st = LiveBadge.shared.state
-            let want = Settings.shared.wakeWordEnabled && st != .live && SNAPSHOT == nil
+            let holdingMic = wakeMicHeldForVoiceStart()
+            let want = Settings.shared.wakeWordEnabled && st != .live && !holdingMic && SNAPSHOT == nil
             if want && !self.listening {
                 IdleInputLevel.shared.stop()
                 self.startIfAllowed()
             } else if !want && self.listening {
-                let reason = !Settings.shared.wakeWordEnabled ? "switched off" : "mic live"
+                let reason = !Settings.shared.wakeWordEnabled ? "switched off" : (holdingMic ? "holding mic for voice start" : "mic live")
                 self.stop(reason: reason)
             }
             AudioChatIdle.shared.sync()
@@ -2000,8 +2096,10 @@ final class WakeWord {
         // No call: same path as F4, which brings Grok Bot forward and presses Start voice chat.
         guard findVoiceButton()?.label == "Hang up" else {
             log("wake word: no call active, starting voice")
+            // Do not call update() here. The state poll would see "no call" and open the mic again
+            // before Grok Bot has started its own, and the call never comes up.
+            holdWakeMicForVoiceStart()
             startGrokVoice(reason: "wake word: starting voice", forcePress: true)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self.update() }
             return
         }
         // Call is up. Unmute only when Grok's mic is muted. Never toggle a live mic off.
