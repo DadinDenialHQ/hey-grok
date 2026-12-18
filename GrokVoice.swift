@@ -5,7 +5,7 @@
 //             then press "Hang up" (red logo, VOICE OFF) or "Start voice chat" (green logo, VOICE ON).
 //             A second press within 0.5 s of the last accepted press is ignored and logged.
 //             Grok is never minimized or hidden, unless "Minimize Grok after hanging up" is on and the press was Hang up.
-//   F5 (Cmd+Shift+0): from any app while a Grok call is active (passes through otherwise). Reads Grok's own mute button via Accessibility. A tap toggles and stays. Hold (0.6 s or more) while muted, with push-to-talk on, talks while held and mutes on release. A tap while live mutes and stays muted.
+//   F5 (Cmd+Shift+0): during a call, click Mute/Unmute. The Dictation key is always swallowed, including when no call is running, so it does not open Siri. Hold (0.6 s or more) while muted, with push-to-talk on, talks while held and mutes on release. A tap while live mutes and stays muted.
 //   Wake word: with the setting on, "hey Grok" starts a voice chat when none is running (same path as F4), and unmutes a muted call.
 //             Listening pauses while the mic is live. On-device speech recognition only.
 //             "Hey" and "Grok" match as soon as both have been heard, even in separate partials.
