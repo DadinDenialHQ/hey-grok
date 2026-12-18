@@ -10,7 +10,7 @@
 - **Auto-close** hangs up an idle voice chat. The default is 15 minutes.
 - **The menu bar icon** shows whether a call is live or muted.
 
-Requires macOS 13 or later and Grok Bot installed in Applications. Current version: 0.1.
+Requires macOS 13 or later and Grok Bot installed in Applications. Current version: 1.2.
 
 ## Always there, in the menu bar
 
@@ -39,7 +39,7 @@ Hey Grok reads the physical F4 (Spotlight/search) and F5 (Dictation/mic) keys di
 - Reads Grok Bot's own mute button, so it always follows what Grok is really doing.
 - Tap while muted: the mic goes live and stays live (**LIVE**).
 - Tap while live: the mic mutes (**MUTED**).
-- Hold for 0.3 seconds or more while muted (with **Push-to-talk** on): the mic is live while held (**PUSH TO TALK**), and mutes again when you let go.
+- A tap mutes or unmutes and stays there. Holding about half a second or more while muted (with **Push-to-talk** on) keeps the mic live while held (**PUSH TO TALK**) and mutes again when you let go. A tap while the mic is live mutes and stays muted.
 
 ## Opt-in: Allow F4 & F5 in other apps
 
@@ -84,7 +84,9 @@ See [Menu bar icon](docs/menu-bar-icon.md).
 
 ## Wake word
 
-With **"Say 'hey Grok'"** on (the default), Hey Grok listens for "hey Grok" whenever no call is running, and again while a call is muted. Hearing it with no call brings Grok Bot forward and starts voice, the same way F4 does. Hearing it during a muted call unmutes the mic. Listening pauses while the mic is live, so it doesn't sit on an open microphone, and resumes when the mic is muted or the call ends. It never mutes a live mic and never hangs up. Speech is recognized on your Mac only; nothing is sent to Apple. See [Wake word](docs/wake-word.md).
+With **"Say 'hey Grok'"** on (the default), Hey Grok listens for "hey Grok" whenever no call is running, and again while a call is muted. "Hey" and "Grok" count as soon as both have been heard, even when speech recognition delivers them as separate partials. Hearing it with no call brings Grok Bot forward (opening its window if it is hidden, minimized, or on another Space) and starts voice, the same way F4 does. Hearing it during a muted call unmutes the mic. Listening pauses while the mic is live, and resumes when the mic is muted or the call ends. It never mutes a live mic and never hangs up.
+
+**Wake word sensitivity** is **Low**, **Normal**, or **High**. **Normal** is the default: quiet speech is boosted so a normal speaking voice can reach the recognizer from across a room, while ordinary phrases such as "a rock" still do not trigger. **Low** is for close, clear speech and does less boosting. **High** boosts further and also treats "grok" after any short word as the wake phrase. Speech is recognized on your Mac only; nothing is sent to Apple. See [Wake word](docs/wake-word.md).
 
 ## Auto-close idle voice chats
 
@@ -106,6 +108,7 @@ Open **Settings…** from the menu bar menu (or press Command+, while the menu i
 | Voice | On-screen overlays | On |
 | Voice | Start voice when F4 opens Grok | On |
 | Voice | Say 'hey Grok' | On |
+| Voice | Wake word sensitivity | Normal (also Low or High) |
 | Voice | Auto-close audio chats | On |
 | Voice | Close after | 15 minutes. Choices: 1 minute, 5, 10, 15, 30, 45, 60, or Never |
 | Voice | Minimize Grok after hanging up | Off |

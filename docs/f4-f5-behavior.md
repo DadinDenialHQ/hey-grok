@@ -41,7 +41,8 @@ The fallback shortcuts **F18** (same as F4) and **Command+Shift+0** (same as F5)
 ## What each key does when it acts
 
 **F4**
-- Brings Grok Bot forward, launching it if needed, then presses **Hang up** if a call is running or **Start voice chat** if not.
+- Brings Grok Bot forward, launching it if needed, then presses **Hang up** if a call is running or **Start voice chat** if not. If Grok is already running but its window is hidden, minimized, behind another app, or on another Space, Hey Grok raises that window or reopens it, then looks for the button.
+- A slow start is not pressed a second time. Pressing **Start voice chat** again would hang the call up.
 - Saying **"hey Grok"** with no call running starts voice the same way. See [Wake word](wake-word.md).
 - A second press within 0.5 seconds is ignored.
 - If **"Start voice when F4 opens Grok"** is off and Grok Bot wasn't in front, F4 only brings Grok Bot forward.
@@ -49,7 +50,7 @@ The fallback shortcuts **F18** (same as F4) and **Command+Shift+0** (same as F5)
 **F5**
 - Does nothing unless a Grok call is running. With no call, F5 is passed through to the app in front, even when the key would otherwise be captured.
 - Tap while muted: mic goes live. Tap while live: mic mutes.
-- Hold 0.3 seconds or more while muted, with **Push-to-talk** on: talk while held, muted again on release.
+- A tap mutes or unmutes and stays there. Hold about half a second or more while muted, with **Push-to-talk** on: talk while held, muted again on release. A tap while the mic is live mutes and stays muted.
 
 ## Other details
 
