@@ -778,10 +778,10 @@ var grokReopenAttempted = false
 func revealGrokUI(reason: String) {
     guard let app = grokBotApp() else { return }
     lastGrokReveal = Date()
-    if app.isHidden { app.unhide() }
+    let hidden = app.isHidden
+    if hidden { app.unhide() }
     let root = AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-    AXUIElementSetAttributeValue(root, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
     let windows = axWindows(root)
     if windows.isEmpty {
         if !grokReopenAttempted {
@@ -790,17 +790,27 @@ func revealGrokUI(reason: String) {
             reopenRunningApp(app)
             activateGrokApplication()
         }
-    } else {
-        if reason == "voice" {
-            log("  bringing Grok forward (\(windows.count) window\(windows.count == 1 ? "" : "s"))")
-        }
-        for w in windows {
+        return
+    }
+    let minimized = windows.filter { axBool($0, kAXMinimizedAttribute as String) }
+    // Raising a window that is already visible steals key focus from Electron and the
+    // Start button then ignores AXPress. 1.1 only activated; raise only if we have to.
+    if hidden || !minimized.isEmpty {
+        log("  bringing Grok forward (\(reason), hidden=\(hidden), minimized=\(minimized.count))")
+        AXUIElementSetAttributeValue(root, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        let raise = hidden ? windows : minimized
+        for w in raise {
             AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
             AXUIElementPerformAction(w, kAXRaiseAction as CFString)
             AXUIElementSetAttributeValue(w, kAXMainAttribute as CFString, kCFBooleanTrue)
         }
+        app.activate(options: [.activateAllWindows])
+    } else if !grokIsFrontmost() {
+        if reason == "voice" { log("  Grok is visible behind another app, activating without raising") }
+        app.activate(options: [.activateAllWindows])
+    } else if reason == "voice" {
+        log("  Grok already in front, not raising")
     }
-    app.activate(options: [.activateAllWindows])
 }
 
 // Bring Grok Bot forward: launch if needed, otherwise reveal the window it already has.
@@ -901,33 +911,38 @@ func axCGSize(_ el: AXUIElement, _ attr: String) -> CGSize? {
     return size
 }
 
-// kAXPosition is top-left of the desktop. CGEvent positions are bottom-left of the main display.
-func quartzPoint(fromAX point: CGPoint) -> CGPoint {
-    let top = NSScreen.screens.map { $0.frame.maxY }.max() ?? point.y
-    return CGPoint(x: point.x, y: top - point.y)
+func cursorPoint() -> CGPoint? {
+    CGEvent(source: nil)?.location
 }
 
-func clickAXElementCenter(_ el: AXUIElement) {
+func postMouse(_ type: CGEventType, at point: CGPoint) -> Bool {
+    let source = CGEventSource(stateID: .hidSystemState)
+    guard let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left) else { return false }
+    event.post(tap: .cghidEventTap)
+    return true
+}
+
+// kAXPosition is already in CGEvent's global top-left coordinates. Do not flip Y.
+func clickAXElementCenter(_ el: AXUIElement) -> Bool {
     guard let origin = axCGPoint(el, kAXPositionAttribute),
           let size = axCGSize(el, kAXSizeAttribute),
           size.width > 1, size.height > 1 else {
-        log("  mouse fallback: no AX frame, not clicking")
-        return
+        log("  mouse click: no AX frame, not clicking")
+        return false
     }
-    let axCenter = CGPoint(x: origin.x + size.width / 2, y: origin.y + size.height / 2)
-    let point = quartzPoint(fromAX: axCenter)
-    log(String(format: "  mouse fallback: click at %.0f,%.0f (ax center %.0f,%.0f size %.0fx%.0f)",
-               point.x, point.y, axCenter.x, axCenter.y, size.width, size.height))
-    let source = CGEventSource(stateID: .hidSystemState)
-    guard let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left),
-          let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
-          let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) else {
-        log("  mouse fallback: could not create click event")
-        return
+    let point = CGPoint(x: origin.x + size.width / 2, y: origin.y + size.height / 2)
+    let saved = cursorPoint()
+    log(String(format: "  mouse click at %.0f,%.0f (ax size %.0fx%.0f)", point.x, point.y, size.width, size.height))
+    if DRY { return true }
+    guard postMouse(.mouseMoved, at: point), postMouse(.leftMouseDown, at: point), postMouse(.leftMouseUp, at: point) else {
+        log("  mouse click: could not create click event")
+        return false
     }
-    move.post(tap: .cghidEventTap)
-    down.post(tap: .cghidEventTap)
-    up.post(tap: .cghidEventTap)
+    if let saved {
+        _ = postMouse(.mouseMoved, at: saved)
+        log(String(format: "  cursor restored to %.0f,%.0f", saved.x, saved.y))
+    }
+    return true
 }
 
 // A call is up once Hang up is showing, or the in-call mic button exists, even if the
@@ -1009,7 +1024,7 @@ var f4InProgress = false   // true from a voice action until its result is confi
 var voiceForcesPress = false   // wake word and auto-close always press; F4 may only bring Grok forward
 var f4ColdLaunch = false
 var voicePressTime = Date.distantPast
-var voiceClickFallbackUsed = false
+var voiceAXFallbackUsed = false
 // While this is in the future and no call is up, the wake listener stays off so it does not
 // take the microphone while Grok Bot is opening its own.
 var wakeHoldUntil = Date.distantPast
@@ -1040,7 +1055,7 @@ func startGrokVoice(reason: String = "F4 pressed", forcePress: Bool = false) {
         return
     }
     voiceForcesPress = forcePress
-    voiceClickFallbackUsed = false
+    voiceAXFallbackUsed = false
     let running = grokBotApp() != nil
     f4ColdLaunch = !running
     f4InProgress = true
@@ -1111,18 +1126,36 @@ func settleThenPress(_ hit: ButtonHit) {
         log("  target: \(h.label) -> \(turningOn ? "VOICE ON" : "VOICE OFF")" + (DRY ? " (dry)" : ""))
         log("  press context: frontmost \(frontmostID()), focused window \"\(focusedWindowLabel())\"")
         if turningOn { unmuteMicIfMuted() }
+        if turningOn {
+            // Electron ignores AXPress on this button. Click its center, then give the window a moment.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                let current = findVoiceButton() ?? h
+                voicePressTime = Date()
+                if current.label == "Start voice chat" && grokIsFrontmost() {
+                    _ = clickAXElementCenter(current.el)
+                } else if current.label == "Start voice chat" {
+                    log("  mouse click skipped: Grok is not frontmost (\(frontmostID()))")
+                } else {
+                    log("  mouse click skipped: button is \(current.label)")
+                }
+                if DRY {
+                    overlay.showGrok(on: true)
+                    f4InProgress = false
+                    return
+                }
+                verifyVoice(turningOn: true, allowRetry: false, deadline: Date().addingTimeInterval(4.0))
+            }
+            return
+        }
         voicePressTime = Date()
         let accepted = press(h.el)
         log("  pressed \"\(h.label)\" at " + msSinceF4() + " after F4" + (settle > 0 ? " (after 200 ms settle)" : "") + (accepted ? "" : " (press failed)"))
         if DRY {
-            overlay.showGrok(on: turningOn)
+            overlay.showGrok(on: false)
             f4InProgress = false
             return
         }
-        // A successful Start press must not be repeated: Grok can take a few seconds to flip the
-        // button, and a second press toggles the call off. Retry only when the press itself failed.
-        let wait: TimeInterval = turningOn && accepted ? 4.0 : 2.0
-        verifyVoice(turningOn: turningOn, allowRetry: !accepted, deadline: Date().addingTimeInterval(wait))
+        verifyVoice(turningOn: false, allowRetry: !accepted, deadline: Date().addingTimeInterval(2.0))
     }
 }
 
@@ -1147,12 +1180,13 @@ func verifyVoice(turningOn: Bool, allowRetry: Bool, deadline: Date) {
             finishVoice(turningOn: true, on: true, confirmed: true)
             return
         }
-        if turningOn && !voiceClickFallbackUsed && Date().timeIntervalSince(voicePressTime) >= 2.5 {
-            voiceClickFallbackUsed = true
-            if grokIsFrontmost(), let btn = findVoiceButton(), btn.label == "Start voice chat" {
-                clickAXElementCenter(btn.el)
-            } else {
-                log("  mouse fallback skipped: frontmost \(frontmostID()), button \(findVoiceButton()?.label ?? "none")")
+        if turningOn && !voiceAXFallbackUsed && Date().timeIntervalSince(voicePressTime) >= 2.0 {
+            voiceAXFallbackUsed = true
+            if let btn = findVoiceButton(), btn.label == "Start voice chat", findMuteToggle() == nil {
+                log("  click did not flip the button, AXPress fallback")
+                log("  press context: frontmost \(frontmostID()), focused window \"\(focusedWindowLabel())\"")
+                let ok = press(btn.el)
+                log("  AXPress \"Start voice chat\"" + (ok ? "" : " failed"))
             }
         }
         if !turningOn && findVoiceButton()?.label == "Start voice chat" {

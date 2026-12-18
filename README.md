@@ -10,7 +10,7 @@
 - **Auto-close** hangs up an idle voice chat. The default is 15 minutes.
 - **The menu bar icon** shows whether a call is live or muted.
 
-Requires macOS 13 or later and Grok Bot installed in Applications. Current version: 1.2.1.
+Requires macOS 13 or later and Grok Bot installed in Applications. Current version: 1.2.2.
 
 ## Always there, in the menu bar
 
