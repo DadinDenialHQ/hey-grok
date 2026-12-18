@@ -985,7 +985,9 @@ func findMuteToggle() -> MuteHit? {
         if role == kAXCheckBoxRole || role == kAXButtonRole {
             let desc = (axString(el, kAXDescriptionAttribute) ?? "").trimmingCharacters(in: .whitespaces)
             let title = (axString(el, kAXTitleAttribute) ?? "").trimmingCharacters(in: .whitespaces)
-            let label = ["Mute", "Unmute"].contains(desc) ? desc : (["Mute", "Unmute"].contains(title) ? title : "")
+            // The checkbox value is empty on Grok's mic button, so Mute vs Unmute comes from
+            // the title, then the description. The value is kept only for the log.
+            let label = (title == "Mute" || title == "Unmute") ? title : ((desc == "Mute" || desc == "Unmute") ? desc : "")
             if !label.isEmpty {
                 var v: CFTypeRef?
                 var vs = ""
@@ -1002,7 +1004,7 @@ func findMuteToggle() -> MuteHit? {
 
 enum GrokMicState { case live, muted }
 
-// Reads Grok's mic state from the toggle's label: "Mute" = live (pressing it mutes), "Unmute" = muted.
+// "Mute" = live (pressing it mutes), "Unmute" = muted. Never from the checkbox value; that reads empty.
 func readGrokMic() -> (GrokMicState, MuteHit)? {
     guard let hit = findMuteToggle() else { return nil }
     return (hit.label == "Unmute" ? .muted : .live, hit)
@@ -1388,6 +1390,12 @@ let KEY_F5: Int64 = 96
 var keyTapPort: CFMachPort?
 var keyTapSeen = Set<String>()
 var f5Swallowing = false
+var f5EventTapAt = Date.distantPast
+var f5CarbonAt = Date.distantPast
+
+// Volume, brightness, and playback stay available during a call. Other system media keys
+// (the dictation/mic key that rides along with keyCode 176) are swallowed with F5.
+let MEDIA_KEYS_PASSED: Set<Int> = [0, 1, 2, 3, 7, 16, 17, 18, 19, 20, 21, 22]
 
 func logRawKeyOnce(_ msg: String) {
     if keyTapSeen.insert(msg).inserted { log("raw key seen: " + msg) }
@@ -1413,11 +1421,18 @@ let keyTapCallback: CGEventTapCallBack = { _, type, event, _ in
         log("key tap re-enabled after \(type == .tapDisabledByTimeout ? "timeout" : "user input")")
         return Unmanaged.passUnretained(event)
     }
-    if type.rawValue == 14 {   // NSSystemDefined (media keys): log only, never swallow
+    if type.rawValue == 14 {   // NSSystemDefined (media keys)
         if let ns = NSEvent(cgEvent: event), ns.subtype.rawValue == 8 {
             let data1 = ns.data1
-            let keyType = (data1 & 0xFFFF0000) >> 16
+            let keyType = Int((data1 & 0xFFFF0000) >> 16)
             let down = ((data1 & 0xFF00) >> 8) == 0x0A
+            let call = LiveBadge.shared.state != .none && Settings.shared.f5Enabled
+            // The dictation key also posts a system event. If it reaches Grok it toggles mute again.
+            if f5Swallowing || (call && !MEDIA_KEYS_PASSED.contains(keyType)) {
+                if down { f5Swallowing = true }
+                log("F5 system key swallowed keyType=\(keyType) " + (down ? "down" : "up"))
+                return nil
+            }
             logRawKeyOnce("system-defined keyType=\(keyType)" + (down ? " down" : " up"))
         }
         return Unmanaged.passUnretained(event)
@@ -1446,15 +1461,28 @@ let keyTapCallback: CGEventTapCallBack = { _, type, event, _ in
             if !isRepeat {
                 // No active Grok call: let F5 through (Dictation etc.).
                 f5Swallowing = LiveBadge.shared.state != .none
-                if !f5Swallowing { log("F5 key down (raw keyCode \(code)): no Grok call, passed through"); return Unmanaged.passUnretained(event) }
-                DispatchQueue.main.async { log("F5 key down (raw keyCode \(code))"); MicKey.shared.onPress() }
+                if !f5Swallowing {
+                    log("F5 key down (raw keyCode \(code)): no Grok call, passed through")
+                    return Unmanaged.passUnretained(event)
+                }
+                f5EventTapAt = Date()
+                // Cmd+Shift+0 is the Carbon fallback. If that hotkey already ran for this
+                // physical press, swallow the key but do not toggle a second time.
+                if Date().timeIntervalSince(f5CarbonAt) < 0.4 {
+                    log("F5 key down swallowed (Cmd+Shift+0 already handled it)")
+                } else {
+                    DispatchQueue.main.async { log("F5 key down (raw keyCode \(code))"); MicKey.shared.onPress() }
+                }
             } else if !f5Swallowing { return Unmanaged.passUnretained(event) }
         } else {
             if !f5Swallowing { return Unmanaged.passUnretained(event) }
-            DispatchQueue.main.async { MicKey.shared.onRelease() }
+            log("F5 key up swallowed (raw keyCode \(code))")
+            if Date().timeIntervalSince(f5CarbonAt) >= 0.4 {
+                DispatchQueue.main.async { MicKey.shared.onRelease() }
+            }
         }
     }
-    return nil   // swallow: no Spotlight, no Dictation
+    return nil   // swallow key down and key up: Grok must not see them
 }
 
 enum KeyTap {
@@ -1502,7 +1530,15 @@ final class Hotkeys {
             DispatchQueue.main.async {
                 switch id {
                 case 1: if !released { onGrokKey() }
-                case 2: if released { MicKey.shared.onRelease() } else { MicKey.shared.onPress() }
+                case 2:
+                    // The event tap already toggles a raw F5. Ignore the Carbon hotkey if it
+                    // is the same physical press, so mute is not flipped twice.
+                    if Date().timeIntervalSince(f5EventTapAt) < 0.4 {
+                        log("Cmd+Shift+0 ignored (F5 event tap already handled this press)")
+                        break
+                    }
+                    if !released { f5CarbonAt = Date() }
+                    if released { MicKey.shared.onRelease() } else { MicKey.shared.onPress() }
                 default: break
                 }
             }
