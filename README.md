@@ -10,7 +10,7 @@
 - **Auto-close** hangs up an idle voice chat. The default is 15 minutes.
 - **The menu bar icon** shows whether a call is live or muted.
 
-Requires macOS 13 or later and Grok Bot installed in Applications. Current version: 1.2.3.
+Requires macOS 13 or later and Grok Bot installed in Applications. Current version: 1.2.4.
 
 ## Always there, in the menu bar
 
@@ -35,7 +35,7 @@ Hey Grok reads the physical F4 (Spotlight/search) and F5 (Dictation/mic) keys di
 - If **"Minimize Grok after hanging up"** is on, Grok Bot's windows minimize about 0.3 seconds after F4 ends a call.
 
 **F5 (microphone)**
-- Only does something during an active Grok call. With no call, F5 goes to the app in front as usual (for example Dictation).
+- Only does something during an active Grok call. The Dictation key (F5) is always swallowed, so it does not open Siri when no call is running. Plain F5, when function keys are standard, still goes to the app in front if there is no call.
 - Reads Grok Bot's own mute button, so it always follows what Grok is really doing.
 - Tap while muted: the mic goes live and stays live (**LIVE**).
 - Tap while live: the mic mutes (**MUTED**).

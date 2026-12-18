@@ -1150,14 +1150,15 @@ func settleThenPress(_ hit: ButtonHit) {
             return
         }
         voicePressTime = Date()
-        let accepted = press(h.el)
-        log("  pressed \"\(h.label)\" at " + msSinceF4() + " after F4" + (settle > 0 ? " (after 200 ms settle)" : "") + (accepted ? "" : " (press failed)"))
+        if grokBotApp()?.isHidden == true { revealGrokUI(reason: "hang up") }
+        let clicked = clickAXElementCenter(h.el)
+        log("  hang up click at " + msSinceF4() + " after F4" + (clicked ? "" : " (no click)"))
         if DRY {
             overlay.showGrok(on: false)
             f4InProgress = false
             return
         }
-        verifyVoice(turningOn: false, allowRetry: !accepted, deadline: Date().addingTimeInterval(2.0))
+        verifyVoice(turningOn: false, allowRetry: false, deadline: Date().addingTimeInterval(3.0))
     }
 }
 
@@ -1189,6 +1190,14 @@ func verifyVoice(turningOn: Bool, allowRetry: Bool, deadline: Date) {
                 log("  press context: frontmost \(frontmostID()), focused window \"\(focusedWindowLabel())\"")
                 let ok = press(btn.el)
                 log("  AXPress \"Start voice chat\"" + (ok ? "" : " failed"))
+            }
+        }
+        if !turningOn && !voiceAXFallbackUsed && Date().timeIntervalSince(voicePressTime) >= 1.0 {
+            voiceAXFallbackUsed = true
+            if let btn = findVoiceButton(), btn.label == "Hang up" {
+                log("  hang up title did not flip, AXPress fallback")
+                let ok = press(btn.el)
+                log("  AXPress \"Hang up\"" + (ok ? "" : " failed"))
             }
         }
         if !turningOn && findVoiceButton()?.label == "Start voice chat" {
@@ -1260,22 +1269,62 @@ final class MicKey {
     var busyUntil = Date.distantPast
     var ignoreUntil = Date.distantPast   // swallow a second F5 event from the same physical key
 
-    func pressToggle(_ why: String) {
-        guard let hit = findMuteToggle() else { log("  \(why): mute button gone, nothing pressed"); return }
-        if DRY { log("  (dry) would press \"\(hit.label)\""); return }
-        let r = AXUIElementPerformAction(hit.el, kAXPressAction as CFString)
-        log("  \(why): pressed \"\(hit.label)\"" + (r == .success ? "" : " (AXPress failed \(r.rawValue))"))
+    // Click the mic checkbox. AXPress does nothing on Grok's bottom voice bar, so it is only the fallback.
+    func clickMic(wantMuted: Bool, why: String, pushToTalk: Bool = false) {
+        let hidden = grokBotApp()?.isHidden == true
+        if hidden { revealGrokUI(reason: "mic") }
+        let fire = {
+            guard let hit = findMuteToggle() else { log("  \(why): mute button gone"); return }
+            if !grokIsFrontmost() {
+                log("  \(why): Grok not frontmost, not raising")
+                self.axMicFallback(wantMuted: wantMuted, why: why, pushToTalk: pushToTalk)
+                return
+            }
+            _ = clickAXElementCenter(hit.el)
+            self.watchMic(wantMuted: wantMuted, why: why, pushToTalk: pushToTalk, allowAX: true)
+        }
+        if hidden {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: fire)
+        } else {
+            fire()
+        }
     }
 
-    func showAfterMicChange(pushToTalk: Bool) {
-        busyUntil = Date().addingTimeInterval(0.4)
+    func watchMic(wantMuted: Bool, why: String, pushToTalk: Bool, allowAX: Bool) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-            let after = readGrokMic()
-            let muted = after.map { $0.0 == .muted } ?? true
-            overlay.showMic(muted: muted, seconds: muted && pushToTalk ? PTT_RELEASE_SECONDS : MIC_OVERLAY_SECONDS)
-            log("F5 mic now " + describeMic(after))
-            LiveBadge.shared.refreshSoon()
+            self.reportMic(wantMuted: wantMuted, why: why, pushToTalk: pushToTalk)
         }
+        guard allowAX else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+            let after = readGrokMic()
+            if after.map({ ($0.0 == .muted) == wantMuted }) == true { return }
+            self.axMicFallback(wantMuted: wantMuted, why: why, pushToTalk: pushToTalk)
+        }
+    }
+
+    func axMicFallback(wantMuted: Bool, why: String, pushToTalk: Bool) {
+        guard let hit = findMuteToggle() else { log("  \(why): mute button gone, no AXPress"); return }
+        let expect = wantMuted ? "Unmute" : "Mute"
+        if hit.label == expect { return }
+        log("  \(why) title did not flip, AXPress fallback")
+        _ = press(hit.el)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            self.reportMic(wantMuted: wantMuted, why: why + " AXPress", pushToTalk: pushToTalk)
+        }
+    }
+
+    func reportMic(wantMuted: Bool, why: String, pushToTalk: Bool) {
+        let after = readGrokMic()
+        let ok = after.map { ($0.0 == .muted) == wantMuted } ?? false
+        let name = wantMuted ? "mute" : "unmute"
+        log("  " + (ok ? "\(name) confirmed" : "\(name) NOT confirmed") + " (\(why)): " + describeMic(after))
+        if let (st, _) = after {
+            LiveBadge.shared.apply(st == .muted ? .muted : .live)
+            let sticky = pushToTalk && st == .live
+            overlay.showMic(muted: st == .muted, sublabel: sticky ? "PUSH TO TALK" : nil, sticky: sticky,
+                            seconds: st == .muted && pushToTalk ? PTT_RELEASE_SECONDS : MIC_OVERLAY_SECONDS)
+        }
+        LiveBadge.shared.refreshSoon()
     }
 
     func onPress() {
@@ -1302,19 +1351,13 @@ final class MicKey {
             let w = DispatchWorkItem { [weak self] in
                 guard let self, self.down, self.wasMuted, !self.talking else { return }
                 self.talking = true
-                self.pressToggle("push-to-talk")
-                LiveBadge.shared.apply(.live)
-                overlay.showMic(muted: false, sublabel: "PUSH TO TALK", sticky: true)
-                LiveBadge.shared.refreshSoon()
+                self.clickMic(wantMuted: false, why: "push-to-talk", pushToTalk: true)
             }
             holdWork = w
             DispatchQueue.main.asyncAfter(deadline: .now() + PTT_HOLD, execute: w)
         } else if !wasMuted {
-            // Mic is live. Mute now and leave it muted when the key comes up.
-            pressToggle("mute")
-            LiveBadge.shared.apply(.muted)
-            overlay.showMic(muted: true)
-            LiveBadge.shared.refreshSoon()
+            // Mic is live. Click Mute now. Release must not click again.
+            clickMic(wantMuted: true, why: "mute")
         }
     }
 
@@ -1324,16 +1367,8 @@ final class MicKey {
         guard let (st, _) = readGrokMic() else { log("menu-bar click: " + describeMic(nil) + ", nothing pressed"); return }
         log("menu-bar click (front app \(frontmostID())): Grok mic is " + describeMic(readGrokMic()))
         AudioChatIdle.shared.noteInteraction("menu bar")
-        pressToggle(st == .muted ? "unmute" : "mute")
-        LiveBadge.shared.apply(st == .muted ? .live : .muted)
         busyUntil = Date().addingTimeInterval(0.4)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-            let after = readGrokMic()
-            let muted = after.map { $0.0 == .muted } ?? true
-            overlay.showMic(muted: muted)
-            log("menu-bar click: Grok mic now " + describeMic(after))
-            LiveBadge.shared.refreshSoon()
-        }
+        clickMic(wantMuted: st != .muted, why: "menu bar")
     }
 
     func onRelease() {
@@ -1348,29 +1383,17 @@ final class MicKey {
         guard Settings.shared.f5Enabled else { return }
         let held = Date().timeIntervalSince(pressTime)
         if talking {
-            // Deliberate push-to-talk hold: mute again on release. A tap never reaches here.
-            let now = readGrokMic()
-            if let (st, _) = now, st == .live {
-                pressToggle("mute")
-                LiveBadge.shared.apply(.muted)
-            } else {
-                log("  push-to-talk release: Grok mic is " + describeMic(now) + ", not pressing")
-            }
             log(String(format: "F5 released (push-to-talk, held %.0f ms)", held * 1000))
-            showAfterMicChange(pushToTalk: true)
+            clickMic(wantMuted: true, why: "push-to-talk release", pushToTalk: true)
             return
         }
         if wasMuted {
-            // Short tap while muted: unmute once and stay live. Do not press again.
-            pressToggle("unmute")
-            LiveBadge.shared.apply(.live)
-            log(String(format: "F5 tap: unmute, stays live (held %.0f ms)", held * 1000))
-            showAfterMicChange(pushToTalk: false)
+            log(String(format: "F5 tap: unmute (held %.0f ms)", held * 1000))
+            clickMic(wantMuted: false, why: "unmute")
             return
         }
-        // Started live and already muted on key down. Release must not turn the mic back on.
-        log(String(format: "F5 tap: mute, stays muted (held %.0f ms)", held * 1000))
-        showAfterMicChange(pushToTalk: false)
+        // Mute was already clicked on key down. Do not click again on release.
+        log(String(format: "F5 released (held %.0f ms), mute already clicked", held * 1000))
     }
 }
 
@@ -1426,9 +1449,9 @@ let keyTapCallback: CGEventTapCallBack = { _, type, event, _ in
             let data1 = ns.data1
             let keyType = Int((data1 & 0xFFFF0000) >> 16)
             let down = ((data1 & 0xFF00) >> 8) == 0x0A
-            let call = LiveBadge.shared.state != .none && Settings.shared.f5Enabled
-            // The dictation key also posts a system event. If it reaches Grok it toggles mute again.
-            if f5Swallowing || (call && !MEDIA_KEYS_PASSED.contains(keyType)) {
+            // Swallow the dictation key's system event even with no call, so it cannot open Siri.
+            // Volume, brightness, and playback stay in MEDIA_KEYS_PASSED.
+            if Settings.shared.f5Enabled && (f5Swallowing || !MEDIA_KEYS_PASSED.contains(keyType)) {
                 if down { f5Swallowing = true }
                 log("F5 system key swallowed keyType=\(keyType) " + (down ? "down" : "up"))
                 return nil
@@ -1442,15 +1465,37 @@ let keyTapCallback: CGEventTapCallBack = { _, type, event, _ in
         logRawKeyOnce("keyCode=\(code) \(type == .keyDown ? "down" : "up") flags=0x\(String(event.flags.rawValue, radix: 16))")
     }
     guard let k = classifyKey(type, event) else { return Unmanaged.passUnretained(event) }
-    // F4/F5 always act while Grok Bot or Hey Grok is in front. In any other app they act only when
-    // "Allow F4 & F5 in other apps" is on; otherwise raw F4/F5 go to that app untouched
-    // (F18 / Cmd+Shift+0 fallbacks still work everywhere).
+    let isDown = type == .keyDown
+    let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+    // The dictation key (176) always stays in this app. Passing it through opens Siri.
+    if k == .f5 && code == KEY_DICTATION {
+        guard Settings.shared.f5Enabled else { return Unmanaged.passUnretained(event) }
+        if isDown {
+            if !isRepeat {
+                f5Swallowing = true
+                f5EventTapAt = Date()
+                if LiveBadge.shared.state == .none {
+                    log("F5 ignored (no call)")
+                } else if Date().timeIntervalSince(f5CarbonAt) < 0.4 {
+                    log("F5 key down swallowed (Cmd+Shift+0 already handled it)")
+                } else {
+                    DispatchQueue.main.async { log("F5 key down (raw keyCode \(code))"); MicKey.shared.onPress() }
+                }
+            }
+        } else {
+            log("F5 key up swallowed (raw keyCode \(code))")
+            if LiveBadge.shared.state != .none && Date().timeIntervalSince(f5CarbonAt) >= 0.4 {
+                DispatchQueue.main.async { MicKey.shared.onRelease() }
+            }
+        }
+        return nil
+    }
+    // Plain F4/F5 act while Grok Bot or Hey Grok is in front. In any other app they act only when
+    // "Allow F4 & F5 in other apps" is on; otherwise they go to that app untouched.
     if !Settings.shared.useF4F5PrimaryHotkeys && !grokOrHeyGrokIsFrontmost() {
         f5Swallowing = false
         return Unmanaged.passUnretained(event)
     }
-    let isDown = type == .keyDown
-    let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
     switch k {
     case .f4:
         guard Settings.shared.f4Enabled else { return Unmanaged.passUnretained(event) }
@@ -1535,6 +1580,10 @@ final class Hotkeys {
                     // is the same physical press, so mute is not flipped twice.
                     if Date().timeIntervalSince(f5EventTapAt) < 0.4 {
                         log("Cmd+Shift+0 ignored (F5 event tap already handled this press)")
+                        break
+                    }
+                    if LiveBadge.shared.state == .none {
+                        if !released { log("F5 ignored (no call)") }
                         break
                     }
                     if !released { f5CarbonAt = Date() }

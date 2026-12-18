@@ -48,7 +48,8 @@ The fallback shortcuts **F18** (same as F4) and **Command+Shift+0** (same as F5)
 - If **"Start voice when F4 opens Grok"** is off and Grok Bot wasn't in front, F4 only brings Grok Bot forward.
 
 **F5**
-- Does nothing unless a Grok call is running. With no call, F5 is passed through to the app in front, even when the key would otherwise be captured.
+- Does nothing unless a Grok call is running. The Dictation key is swallowed even then, and Hey Grok logs "F5 ignored (no call)" instead of opening Siri. Plain F5 still reaches the front app when there is no call.
+- Mute, unmute, and Hang up are mouse clicks on the button center. Accessibility press is only the fallback if the button title does not change.
 - Tap while muted: mic goes live. Tap while live: mic mutes.
 - A tap mutes or unmutes and stays there. Hold about half a second or more while muted, with **Push-to-talk** on: talk while held, muted again on release. A tap while the mic is live mutes and stays muted.
 
