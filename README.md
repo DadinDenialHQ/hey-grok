@@ -18,7 +18,7 @@ Hey Grok runs quietly in the background once it opens, and by default it starts 
 
 ## Call key and Mute key
 
-The **Call key** defaults to **F4** and the **Mute key** defaults to **F5**. In **Settings > Shortcuts**, click either key and press a function key, or a key with Command, Control, Option, or Shift, to assign it. The two keys cannot be the same. **Reset keys to defaults** puts them back to F4 and F5.
+The **Call key** defaults to **F4** and the **Mute key** defaults to **F5**. In **Settings > Shortcuts**, click either key and press a function key, an arrow key, Tab, or a key with Command, Control, Option, or Shift, to assign it. Other plain keys, such as letters, numbers, Space, and Return, are not accepted. The two keys cannot be the same. **Reset keys to defaults** puts them back to F4 and F5. A plain arrow or Tab shows a warning under that key: the Call key is caught whenever Hey Grok catches it, and the Mute key is caught only during a call. If **Allow in other apps** is on, a caught key stops working normally in every app. If it is off, the key is caught only when Grok Bot or Hey Grok is in front.
 
 While the defaults are in place, Hey Grok reads the physical F4 (Spotlight/search) and F5 (Dictation/mic) keys directly, so no keyboard remapping tool is needed. Which app is in front decides whether the keys act:
 

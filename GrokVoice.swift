@@ -101,6 +101,9 @@ func log(_ msg: String) {
 // A stored key is a key code plus Command/Control/Option/Shift. F4 also matches the Spotlight
 // key (177), and F5 also matches the Dictation key (176), same as before this setting existed.
 
+// Only Command, Control, Option, and Shift are chord modifiers.
+// Arrow keys also set the numeric-pad and function flags on macOS. Those bits stay out of this mask
+// so a stored plain arrow matches the flags the event tap actually sees.
 let HOTKEY_CHORD_MASK: UInt64 = CGEventFlags.maskCommand.rawValue
     | CGEventFlags.maskControl.rawValue
     | CGEventFlags.maskAlternate.rawValue
@@ -119,6 +122,11 @@ let FUNCTION_KEY_CODES: Set<Int64> = [
 ]
 
 let MODIFIER_KEY_CODES: Set<Int64> = [54, 55, 56, 57, 58, 59, 60, 61, 62, 63]
+
+// Plain arrows and Tab may be assigned with no modifier. Other ordinary keys still need a chord.
+let PLAIN_NAV_KEY_CODES: Set<Int64> = [48, 123, 124, 125, 126]   // Tab, Left, Right, Down, Up
+
+let HOTKEY_ASSIGN_HINT = "Press a function key, an arrow key, Tab, or a key with Command, Control, Option, or Shift."
 
 struct AssignedHotkey: Equatable {
     var keyCode: Int64
@@ -263,8 +271,29 @@ func hotkeyRecordRejectReason(code: Int64, flags: CGEventFlags) -> String? {
     if code == KEY_ESCAPE { return nil }
     let chord = flags.rawValue & HOTKEY_CHORD_MASK
     if FUNCTION_KEY_CODES.contains(code) { return nil }
+    if PLAIN_NAV_KEY_CODES.contains(code) { return nil }
     if chord != 0 { return nil }
-    return "Press a function key, or a key with Command, Control, Option, or Shift."
+    return HOTKEY_ASSIGN_HINT
+}
+
+// Shown under a Call or Mute key box while a plain arrow or Tab is assigned.
+// The wording follows the event tap: a caught Call key is swallowed whenever Hey Grok catches it.
+// A caught Mute key is swallowed only during a Grok call; with no call it is passed through.
+func plainNavKeyWarning(slot: String, key: AssignedHotkey, enabled: Bool, allowInOtherApps: Bool) -> String? {
+    guard key.modifiers == 0 && PLAIN_NAV_KEY_CODES.contains(key.keyCode) else { return nil }
+    if !enabled {
+        return "Heads up: this key is switched off, so it still does its normal job."
+    }
+    if slot == "mute" {
+        if allowInOtherApps {
+            return "Heads up: during a Grok call, this key stops working normally in every app. With no call, it still does its normal job."
+        }
+        return "Heads up: during a Grok call, this key is caught when Grok Bot or Hey Grok is in front, and won't do its normal job there. With no call, and in other apps, it keeps its normal job."
+    }
+    if allowInOtherApps {
+        return "Heads up: while Hey Grok is running, this key stops working normally in every app."
+    }
+    return "Heads up: while Hey Grok is running, this key is caught when Grok Bot or Hey Grok is in front, and won't do its normal job there. In other apps it keeps its normal job."
 }
 
 // While Settings is recording, the event tap hands the next key here instead of running Call or Mute.
@@ -278,7 +307,7 @@ final class HotkeyCapture {
     func begin(_ slot: String) {
         self.slot = slot
         Settings.shared.recordingSlot = slot
-        Settings.shared.hotkeyAssignNote = "Press a function key, or a key with modifiers. Escape cancels."
+        Settings.shared.hotkeyAssignNote = HOTKEY_ASSIGN_HINT + " Escape cancels."
         installLocalMonitor()
         log("hotkey: recording \(slot) key")
     }
@@ -2781,30 +2810,41 @@ struct HotkeyAssignRow: View {
 
     var recording: Bool { s.recordingSlot == slot }
 
+    var assigned: AssignedHotkey { slot == "call" ? s.callKey : s.muteKey }
+
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            IconBadge(symbol: symbol, tint: UI.accent)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
-                Text(detail).font(.system(size: 11.5)).foregroundStyle(UI.secondary)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: 12) {
+                IconBadge(symbol: symbol, tint: UI.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+                    Text(detail).font(.system(size: 11.5)).foregroundStyle(UI.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 12)
+                Button(recording ? "Press a key" : keyName) {
+                    if recording { HotkeyCapture.shared.cancel() }
+                    else { HotkeyCapture.shared.begin(slot) }
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(recording ? UI.accent : Color.white.opacity(0.10)))
+                .overlay(Capsule().stroke(Color.white.opacity(recording ? 0 : 0.12), lineWidth: 1))
+                Toggle("", isOn: $isOn).toggleStyle(MacSwitchStyle()).labelsHidden()
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            if let warning = plainNavKeyWarning(slot: slot, key: assigned, enabled: isOn, allowInOtherApps: s.useF4F5PrimaryHotkeys) {
+                Text(warning)
+                    .font(.system(size: 11.5)).foregroundStyle(Color.orange)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 10)
             }
-            Spacer(minLength: 12)
-            Button(recording ? "Press a key" : keyName) {
-                if recording { HotkeyCapture.shared.cancel() }
-                else { HotkeyCapture.shared.begin(slot) }
-            }
-            .buttonStyle(.plain)
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Capsule().fill(recording ? UI.accent : Color.white.opacity(0.10)))
-            .overlay(Capsule().stroke(Color.white.opacity(recording ? 0 : 0.12), lineWidth: 1))
-            Toggle("", isOn: $isOn).toggleStyle(MacSwitchStyle()).labelsHidden()
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
     }
 }
 
@@ -2883,11 +2923,11 @@ struct SettingsView: View {
                            isOn: Binding(get: { s.useF4F5PrimaryHotkeys }, set: { s.setF4F5Primary($0) }))
                 RowDivider()
                 HotkeyAssignRow(symbol: "waveform", title: "Call key",
-                                detail: "Tap to start a voice chat, tap again to hang up. Default is F4. Click the key, then press a function key or a key with modifiers.",
+                                detail: "Tap to start a voice chat, tap again to hang up. Default is F4. Click the key, then press a function key, an arrow key, Tab, or a key with modifiers.",
                                 slot: "call", keyName: s.callKey.displayName, isOn: $s.f4Enabled)
                 RowDivider()
                 HotkeyAssignRow(symbol: "mic.fill", title: "Mute key",
-                                detail: "Tap to mute or unmute. Hold for push-to-talk. Default is F5. Click the key, then press a new one.",
+                                detail: "Tap to mute or unmute. Hold for push-to-talk. Default is F5. Click the key, then press a function key, an arrow key, Tab, or a key with modifiers.",
                                 slot: "mute", keyName: s.muteKey.displayName, isOn: $s.f5Enabled)
                 RowDivider(inset: 84)
                 SettingRow(symbol: "hand.tap.fill", title: "Push-to-talk",
@@ -3057,7 +3097,7 @@ let tourPages: [TourPage] = [
     TourPage(image: nil, symbol: "slider.horizontal.3", title: "Make it yours in Settings",
              body: "Each feature switches on and off on its own, and changes apply right away.",
              points: [("switch.2", "Turn the Call key, Mute key, push-to-talk or overlays off"),
-                      ("keyboard", "Call key defaults to F4 and Mute key defaults to F5. Click either one in Settings to assign another key"),
+                      ("keyboard", "Call key defaults to F4 and Mute key defaults to F5. In Settings you can assign a function key, an arrow key, Tab, or a key with modifiers"),
                       ("ear.badge.waveform", "\"Hey Grok\" starts a call, or unmutes when the mic is muted"),
                       ("timer", "Auto-close idle voice chats after 1, 5, 10, 15, 30, 45 or 60 minutes, or never"),
                       ("minus.rectangle", "Optional: minimize Grok after the Call key hangs up (off by default)"),

@@ -4,7 +4,7 @@
 
 Every shortcut in Hey Grok has its own switch, and changes apply right away. Open **Settings…** from the menu bar menu.
 
-The **Call key** defaults to **F4**. The **Mute key** defaults to **F5**. Click either key in Settings and press a function key, or a key with Command, Control, Option, or Shift, to assign a different one. The two keys cannot be the same. **Reset keys to defaults** restores F4 and F5.
+The **Call key** defaults to **F4**. The **Mute key** defaults to **F5**. Click either key in Settings and press a function key, an arrow key, Tab, or a key with Command, Control, Option, or Shift, to assign a different one. The two keys cannot be the same. **Reset keys to defaults** restores F4 and F5. A plain arrow or Tab keeps a warning under that key for as long as it is assigned.
 
 ## Shortcuts section
 

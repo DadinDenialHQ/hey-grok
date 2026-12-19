@@ -9,7 +9,8 @@ The **Call key** starts and ends a Grok voice chat. The **Mute key** mutes and u
 **Settings > Shortcuts > Call key** and **Mute key**.
 
 - Click the key shown on the right, then press the new key.
-- A function key can be assigned on its own. Any other key needs Command, Control, Option, or Shift.
+- A function key, an arrow key, or Tab can be assigned on its own. Any other key needs Command, Control, Option, or Shift.
+- A plain arrow or Tab shows a warning under that key while it stays assigned. The Call key is swallowed whenever Hey Grok catches it. The Mute key is swallowed only during a Grok call, and with no call it still does its normal job. If **Allow in other apps** is on, a caught key stops working normally in every app. If it is off, the key is caught only when Grok Bot or Hey Grok is in front.
 - The Call key and the Mute key cannot be the same key. Hey Grok keeps the previous key and says so.
 - **Reset keys to defaults** puts the Call key back to F4 and the Mute key back to F5.
 - Escape cancels while a key is waiting for a press.
