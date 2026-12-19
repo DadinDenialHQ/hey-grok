@@ -18,8 +18,12 @@ cp GrokVoice.icns "$APP/Contents/Resources/GrokVoice.icns"
 cp assets/grok-voice-icon-1024.png "$APP/Contents/Resources/AppIconSource.png"
 cp assets/grok-voice-logo-with-text.png "$APP/Contents/Resources/LogoWithText.png"
 cp Info.plist "$APP/Contents/Info.plist"
-/usr/bin/swiftc -O -swift-version 5 GrokVoice.swift -o "$APP/Contents/MacOS/GrokVoice" \
-  -framework AppKit -framework ApplicationServices -framework Carbon -framework CoreAudio -framework Speech -framework AVFoundation
+/usr/bin/swiftc -O -swift-version 5 \
+  GrokVoice.swift Log.swift SettingsStore.swift Hotkeys.swift GrokAccessibility.swift \
+  VoiceSession.swift MicKey.swift WakeWord.swift AutoClose.swift Overlays.swift \
+  SettingsUI.swift AppDelegate.swift \
+  -o "$APP/Contents/MacOS/GrokVoice" \
+  -framework AppKit -framework ApplicationServices -framework Carbon -framework Speech -framework AVFoundation
 # Stable self-signed identity keeps the designated requirement (and Accessibility grant) across rebuilds.
 SIGN_ID="Grok Voice Local Signing"
 if ! security find-identity -v -p codesigning | grep -q "$SIGN_ID"; then echo "signing identity missing, using ad hoc"; SIGN_ID="-"; fi
