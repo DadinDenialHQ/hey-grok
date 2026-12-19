@@ -1,7 +1,8 @@
 // Grok Voice: standalone replacement for the Hammerspoon F4 -> Grok voice rule and the F5 mic mute rule.
-// Grok Voice catches the raw F4 (Spotlight) and F5 (Dictation) keys itself with an event tap; no Karabiner needed.
+// The Call key defaults to F4 (Spotlight) and the Mute key defaults to F5 (Dictation). Settings can assign other keys.
+// Grok Voice catches those keys itself with an event tap; no Karabiner needed.
 // It still listens for F18 and Cmd+Shift+0 as a fallback (what Karabiner used to send).
-//   F4 (F18): from any app. Each tap, right away: bring Grok Bot to the front (launch it if needed, unhide, unminimize),
+//   Call key (F18): from any app. Each tap, right away: bring Grok Bot to the front (launch it if needed, unhide, unminimize),
 //             then press "Hang up" (red logo, VOICE OFF) or "Start voice chat" (green logo, VOICE ON).
 //             A second press within 0.5 s of the last accepted press is ignored and logged.
 //             Grok is never minimized or hidden, unless "Minimize Grok after hanging up" is on and the press was Hang up.
@@ -95,6 +96,268 @@ func log(_ msg: String) {
     }
 }
 
+// MARK: - Assigned hotkeys
+// Call key defaults to F4, mute key defaults to F5. Either can be changed in Settings.
+// A stored key is a key code plus Command/Control/Option/Shift. F4 also matches the Spotlight
+// key (177), and F5 also matches the Dictation key (176), same as before this setting existed.
+
+// Only Command, Control, Option, and Shift are chord modifiers.
+// Arrow keys also set the numeric-pad and function flags on macOS. Those bits stay out of this mask
+// so a stored plain arrow matches the flags the event tap actually sees.
+let HOTKEY_CHORD_MASK: UInt64 = CGEventFlags.maskCommand.rawValue
+    | CGEventFlags.maskControl.rawValue
+    | CGEventFlags.maskAlternate.rawValue
+    | CGEventFlags.maskShift.rawValue
+
+let KEY_SPOTLIGHT: Int64 = 177
+let KEY_DICTATION: Int64 = 176
+let KEY_F4: Int64 = 118
+let KEY_F5: Int64 = 96
+let KEY_ESCAPE: Int64 = 53
+
+let FUNCTION_KEY_CODES: Set<Int64> = [
+    122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111,
+    105, 107, 113, 106, 64, 79, 80, 90,
+    KEY_SPOTLIGHT, KEY_DICTATION
+]
+
+let MODIFIER_KEY_CODES: Set<Int64> = [54, 55, 56, 57, 58, 59, 60, 61, 62, 63]
+
+// Plain arrows and Tab may be assigned with no modifier. Other ordinary keys still need a chord.
+let PLAIN_NAV_KEY_CODES: Set<Int64> = [48, 123, 124, 125, 126]   // Tab, Left, Right, Down, Up
+
+let HOTKEY_ASSIGN_HINT = "Press a function key, an arrow key, Tab, or a key with Command, Control, Option, or Shift."
+
+struct AssignedHotkey: Equatable {
+    var keyCode: Int64
+    var modifiers: UInt64
+
+    static let defaultCall = AssignedHotkey(keyCode: KEY_F4, modifiers: 0)
+    static let defaultMute = AssignedHotkey(keyCode: KEY_F5, modifiers: 0)
+
+    var isDefaultCall: Bool { modifiers == 0 && (keyCode == KEY_F4 || keyCode == KEY_SPOTLIGHT) }
+    var isDefaultMute: Bool { modifiers == 0 && (keyCode == KEY_F5 || keyCode == KEY_DICTATION) }
+
+    // Codes this assignment listens for. Default F4/F5 keep both the media-key and plain-key forms.
+    var matchCodes: Set<Int64> {
+        if isDefaultCall { return [KEY_F4, KEY_SPOTLIGHT] }
+        if isDefaultMute { return [KEY_F5, KEY_DICTATION] }
+        if keyCode == KEY_F4 || keyCode == KEY_SPOTLIGHT { return [KEY_F4, KEY_SPOTLIGHT] }
+        if keyCode == KEY_F5 || keyCode == KEY_DICTATION { return [KEY_F5, KEY_DICTATION] }
+        return [keyCode]
+    }
+
+    func matches(code: Int64, flags: CGEventFlags) -> Bool {
+        let chord = flags.rawValue & HOTKEY_CHORD_MASK
+        if isDefaultCall {
+            if code == KEY_SPOTLIGHT { return true }
+            let plain: CGEventFlags = [.maskSecondaryFn, .maskCommand, .maskControl, .maskAlternate, .maskShift]
+            return code == KEY_F4 && flags.intersection(plain).isEmpty
+        }
+        if isDefaultMute {
+            if code == KEY_DICTATION { return true }
+            let plain: CGEventFlags = [.maskSecondaryFn, .maskCommand, .maskControl, .maskAlternate, .maskShift]
+            return code == KEY_F5 && flags.intersection(plain).isEmpty
+        }
+        guard matchCodes.contains(code) else { return false }
+        return chord == modifiers
+    }
+
+    // True when some press could match both assignments.
+    func overlaps(_ other: AssignedHotkey) -> Bool {
+        if isDefaultCall && other.isDefaultCall { return true }
+        if isDefaultMute && other.isDefaultMute { return true }
+        let shared = matchCodes.intersection(other.matchCodes)
+        guard !shared.isEmpty else { return false }
+        // Default F4 matches the Spotlight key even when modifiers are held, and default F5 does the same
+        // for the Dictation key. Any assignment that uses those codes collides with that default.
+        if isDefaultCall || other.isDefaultCall || isDefaultMute || other.isDefaultMute { return true }
+        return modifiers == other.modifiers
+    }
+
+    var displayName: String {
+        if isDefaultCall { return "F4" }
+        if isDefaultMute { return "F5" }
+        var parts: [String] = []
+        if modifiers & CGEventFlags.maskControl.rawValue != 0 { parts.append("Control") }
+        if modifiers & CGEventFlags.maskAlternate.rawValue != 0 { parts.append("Option") }
+        if modifiers & CGEventFlags.maskShift.rawValue != 0 { parts.append("Shift") }
+        if modifiers & CGEventFlags.maskCommand.rawValue != 0 { parts.append("Command") }
+        parts.append(hotkeyKeyName(keyCode))
+        return parts.joined(separator: "+")
+    }
+}
+
+func hotkeyKeyName(_ code: Int64) -> String {
+    switch code {
+    case KEY_SPOTLIGHT, KEY_F4: return "F4"
+    case KEY_DICTATION, KEY_F5: return "F5"
+    case 122: return "F1"
+    case 120: return "F2"
+    case 99: return "F3"
+    case 97: return "F6"
+    case 98: return "F7"
+    case 100: return "F8"
+    case 101: return "F9"
+    case 109: return "F10"
+    case 103: return "F11"
+    case 111: return "F12"
+    case 105: return "F13"
+    case 107: return "F14"
+    case 113: return "F15"
+    case 106: return "F16"
+    case 64: return "F17"
+    case 79: return "F18"
+    case 80: return "F19"
+    case 90: return "F20"
+    case 49: return "Space"
+    case 36: return "Return"
+    case 48: return "Tab"
+    case 51: return "Delete"
+    case 53: return "Escape"
+    case 123: return "Left"
+    case 124: return "Right"
+    case 125: return "Down"
+    case 126: return "Up"
+    case 0: return "A"
+    case 11: return "B"
+    case 8: return "C"
+    case 2: return "D"
+    case 14: return "E"
+    case 3: return "F"
+    case 5: return "G"
+    case 4: return "H"
+    case 34: return "I"
+    case 38: return "J"
+    case 40: return "K"
+    case 37: return "L"
+    case 46: return "M"
+    case 45: return "N"
+    case 31: return "O"
+    case 35: return "P"
+    case 12: return "Q"
+    case 15: return "R"
+    case 1: return "S"
+    case 17: return "T"
+    case 32: return "U"
+    case 9: return "V"
+    case 13: return "W"
+    case 7: return "X"
+    case 16: return "Y"
+    case 6: return "Z"
+    case 29: return "0"
+    case 18: return "1"
+    case 19: return "2"
+    case 20: return "3"
+    case 21: return "4"
+    case 23: return "5"
+    case 22: return "6"
+    case 26: return "7"
+    case 28: return "8"
+    case 25: return "9"
+    default: return "Key \(code)"
+    }
+}
+
+func normalizedHotkey(code: Int64, flags: CGEventFlags) -> AssignedHotkey {
+    var stored = code
+    if code == KEY_SPOTLIGHT { stored = KEY_F4 }
+    if code == KEY_DICTATION { stored = KEY_F5 }
+    return AssignedHotkey(keyCode: stored, modifiers: flags.rawValue & HOTKEY_CHORD_MASK)
+}
+
+func hotkeyRecordRejectReason(code: Int64, flags: CGEventFlags) -> String? {
+    if MODIFIER_KEY_CODES.contains(code) { return nil }   // still waiting for the real key
+    if code == KEY_ESCAPE { return nil }
+    let chord = flags.rawValue & HOTKEY_CHORD_MASK
+    if FUNCTION_KEY_CODES.contains(code) { return nil }
+    if PLAIN_NAV_KEY_CODES.contains(code) { return nil }
+    if chord != 0 { return nil }
+    return HOTKEY_ASSIGN_HINT
+}
+
+// Shown under a Call or Mute key box while a plain arrow or Tab is assigned.
+// The wording follows the event tap: a caught Call key is swallowed whenever Hey Grok catches it.
+// A caught Mute key is swallowed only during a Grok call; with no call it is passed through.
+func plainNavKeyWarning(slot: String, key: AssignedHotkey, enabled: Bool, allowInOtherApps: Bool) -> String? {
+    guard key.modifiers == 0 && PLAIN_NAV_KEY_CODES.contains(key.keyCode) else { return nil }
+    if !enabled {
+        return "Heads up: this key is switched off, so it still does its normal job."
+    }
+    if slot == "mute" {
+        if allowInOtherApps {
+            return "Heads up: during a Grok call, this key stops working normally in every app. With no call, it still does its normal job."
+        }
+        return "Heads up: during a Grok call, this key is caught when Grok Bot or Hey Grok is in front, and won't do its normal job there. With no call, and in other apps, it keeps its normal job."
+    }
+    if allowInOtherApps {
+        return "Heads up: while Hey Grok is running, this key stops working normally in every app."
+    }
+    return "Heads up: while Hey Grok is running, this key is caught when Grok Bot or Hey Grok is in front, and won't do its normal job there. In other apps it keeps its normal job."
+}
+
+// While Settings is recording, the event tap hands the next key here instead of running Call or Mute.
+final class HotkeyCapture {
+    static let shared = HotkeyCapture()
+    var slot: String?   // "call" or "mute"
+    var isRecording: Bool { slot != nil }
+
+    var localMonitor: Any?
+
+    func begin(_ slot: String) {
+        self.slot = slot
+        Settings.shared.recordingSlot = slot
+        Settings.shared.hotkeyAssignNote = HOTKEY_ASSIGN_HINT + " Escape cancels."
+        installLocalMonitor()
+        log("hotkey: recording \(slot) key")
+    }
+
+    func cancel() {
+        guard slot != nil else { return }
+        slot = nil
+        Settings.shared.recordingSlot = nil
+        Settings.shared.hotkeyAssignNote = ""
+        removeLocalMonitor()
+        log("hotkey: recording cancelled")
+    }
+
+    // Used when the event tap is off, so the Settings field can still hear the next key.
+    func installLocalMonitor() {
+        guard localMonitor == nil else { return }
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in
+            guard HotkeyCapture.shared.isRecording else { return event }
+            if event.isARepeat { return nil }
+            let code = Int64(event.keyCode)
+            let flags = CGEventFlags(rawValue: UInt64(event.modifierFlags.rawValue))
+            HotkeyCapture.shared.consider(code: code, flags: flags)
+            return nil
+        }
+    }
+
+    func removeLocalMonitor() {
+        if let localMonitor { NSEvent.removeMonitor(localMonitor) }
+        localMonitor = nil
+    }
+
+    func consider(code: Int64, flags: CGEventFlags) {
+        guard let slot else { return }
+        if MODIFIER_KEY_CODES.contains(code) { return }
+        if code == KEY_ESCAPE { cancel(); return }
+        if let reason = hotkeyRecordRejectReason(code: code, flags: flags) {
+            Settings.shared.hotkeyAssignNote = reason
+            log("hotkey: rejected keyCode \(code)")
+            return
+        }
+        let key = normalizedHotkey(code: code, flags: flags)
+        let ok = slot == "call" ? Settings.shared.assignCallKey(key) : Settings.shared.assignMuteKey(key)
+        if ok {
+            self.slot = nil
+            Settings.shared.recordingSlot = nil
+            removeLocalMonitor()
+        }
+    }
+}
+
 // MARK: - Settings (UserDefaults)
 
 final class Settings: ObservableObject {
@@ -107,6 +370,22 @@ final class Settings: ObservableObject {
     @Published var showF4F5Warning = false
     @Published var f4Enabled: Bool { didSet { d.set(f4Enabled, forKey: "f4Enabled"); Hotkeys.shared.apply() } }
     @Published var f5Enabled: Bool { didSet { d.set(f5Enabled, forKey: "f5Enabled"); Hotkeys.shared.apply() } }
+    @Published var callKey: AssignedHotkey {
+        didSet {
+            d.set(Int(callKey.keyCode), forKey: "callKeyCode")
+            d.set(Int(bitPattern: UInt(callKey.modifiers)), forKey: "callKeyMods")
+            if oldValue != callKey { log("call key: \(callKey.displayName)") }
+        }
+    }
+    @Published var muteKey: AssignedHotkey {
+        didSet {
+            d.set(Int(muteKey.keyCode), forKey: "muteKeyCode")
+            d.set(Int(bitPattern: UInt(muteKey.modifiers)), forKey: "muteKeyMods")
+            if oldValue != muteKey { log("mute key: \(muteKey.displayName)") }
+        }
+    }
+    @Published var recordingSlot: String? = nil
+    @Published var hotkeyAssignNote = ""
     @Published var pttEnabled: Bool { didSet { d.set(pttEnabled, forKey: "pttEnabled") } }
     @Published var overlaysEnabled: Bool { didSet { d.set(overlaysEnabled, forKey: "overlaysEnabled") } }
     @Published var minimizeAfterHangUp: Bool { didSet { d.set(minimizeAfterHangUp, forKey: "minimizeAfterHangUp") } }
@@ -152,11 +431,29 @@ final class Settings: ObservableObject {
                               "startVoiceWhenF4Opens": true, "wakeWordEnabled": true,
                               "autoCloseEnabled": true, "autoCloseMinutes": 15,
                               "wakeSensitivity": "normal",
-                              "overlayScale": 1.0])
+                              "overlayScale": 1.0,
+                              "callKeyCode": Int(KEY_F4), "callKeyMods": 0,
+                              "muteKeyCode": Int(KEY_F5), "muteKeyMods": 0])
         useF4F5PrimaryHotkeys = d.bool(forKey: "useF4F5PrimaryHotkeys")
         f4F5WarningConfirmed = d.bool(forKey: "f4F5WarningConfirmed")
         f4Enabled = d.bool(forKey: "f4Enabled")
         f5Enabled = d.bool(forKey: "f5Enabled")
+        let loadedCall = AssignedHotkey(keyCode: Int64(d.integer(forKey: "callKeyCode")),
+                                        modifiers: UInt64(bitPattern: Int64(d.integer(forKey: "callKeyMods"))) & HOTKEY_CHORD_MASK)
+        let loadedMute = AssignedHotkey(keyCode: Int64(d.integer(forKey: "muteKeyCode")),
+                                        modifiers: UInt64(bitPattern: Int64(d.integer(forKey: "muteKeyMods"))) & HOTKEY_CHORD_MASK)
+        callKey = loadedCall
+        if loadedMute.overlaps(loadedCall) {
+            // A saved pair that collides is put back to the defaults rather than left sharing one key.
+            callKey = .defaultCall
+            muteKey = .defaultMute
+            d.set(Int(KEY_F4), forKey: "callKeyCode")
+            d.set(0, forKey: "callKeyMods")
+            d.set(Int(KEY_F5), forKey: "muteKeyCode")
+            d.set(0, forKey: "muteKeyMods")
+        } else {
+            muteKey = loadedMute
+        }
         pttEnabled = d.bool(forKey: "pttEnabled")
         overlaysEnabled = d.bool(forKey: "overlaysEnabled")
         minimizeAfterHangUp = d.bool(forKey: "minimizeAfterHangUp")
@@ -212,17 +509,53 @@ final class Settings: ObservableObject {
         log("F4 & F5 primary hotkeys: warning cancelled, stays off")
     }
 
-    // Restores overlay size, the F4 "start voice" option, auto-close (on, 15 minutes), and wake sensitivity (Normal).
+    // Returns false and leaves the previous key in place when the new key is already the other action.
+    @discardableResult
+    func assignCallKey(_ key: AssignedHotkey) -> Bool {
+        if key.overlaps(muteKey) {
+            hotkeyAssignNote = "Call key and Mute key can't be the same. \(muteKey.displayName) is already the Mute key."
+            log("hotkey: refused call key \(key.displayName) (same as mute key)")
+            return false
+        }
+        callKey = key
+        hotkeyAssignNote = ""
+        return true
+    }
+
+    @discardableResult
+    func assignMuteKey(_ key: AssignedHotkey) -> Bool {
+        if key.overlaps(callKey) {
+            hotkeyAssignNote = "Call key and Mute key can't be the same. \(callKey.displayName) is already the Call key."
+            log("hotkey: refused mute key \(key.displayName) (same as call key)")
+            return false
+        }
+        muteKey = key
+        hotkeyAssignNote = ""
+        return true
+    }
+
+    func resetHotkeysToDefaults() {
+        HotkeyCapture.shared.cancel()
+        callKey = .defaultCall
+        muteKey = .defaultMute
+        hotkeyAssignNote = ""
+        log("hotkeys: reset to defaults (Call F4, Mute F5)")
+    }
+
+    // Restores overlay size, the F4 "start voice" option, auto-close (on, 15 minutes), wake sensitivity (Normal), and the default Call and Mute keys.
     func resetDisplayDefaults() {
         startVoiceWhenF4Opens = true
         overlayScale = 1.0
         autoCloseEnabled = true
         autoCloseMinutes = 15
         wakeSensitivity = .normal
+        resetHotkeysToDefaults()
         log("settings: reset to defaults")
     }
 
     func logStartupVoiceSettings() {
+        log("call key: \(callKey.displayName)")
+        log("mute key: \(muteKey.displayName)")
         log("wake word sensitivity: \(wakeSensitivity.title)")
         if autoCloseEnabled && autoCloseMinutes > 0 {
             log("auto-close: on, \(autoCloseDurationPhrase(autoCloseMinutes))")
@@ -1244,6 +1577,7 @@ func verifyVoice(turningOn: Bool, allowRetry: Bool, deadline: Date) {
 var lastGrokTap = Date.distantPast
 
 func onGrokKey() {
+    if HotkeyCapture.shared.isRecording { return }
     guard Settings.shared.f4Enabled else { return }
     if f4InProgress { log("F4 ignored (previous F4 still in progress)"); return }
     let now = Date()
@@ -1328,6 +1662,7 @@ final class MicKey {
     }
 
     func onPress() {
+        if HotkeyCapture.shared.isRecording { return }
         guard Settings.shared.f5Enabled else { return }
         if down { return }   // key repeat, or the dictation key and F5 both arriving for one press
         if Date() < ignoreUntil { log("F5 ignored (duplicate key)"); return }
@@ -1403,12 +1738,8 @@ final class MicKey {
 // runs the same F4/F5 actions, and swallows the events so Spotlight and Dictation don't also open.
 // Codes: Spotlight key = keyCode 177, Dictation key = keyCode 176 (sent when the F-keys act as media keys);
 // plain F4 = 118, F5 = 96 (sent when "Use F1, F2, etc. keys as standard function keys" is on, captured only
-// without Fn/Cmd/Ctrl/Opt/Shift so Fn+F4 and Fn+F5 stay normal). System-defined media-key events are logged
-// so any other code the keyboard sends shows up in the log.
-let KEY_SPOTLIGHT: Int64 = 177
-let KEY_DICTATION: Int64 = 176
-let KEY_F4: Int64 = 118
-let KEY_F5: Int64 = 96
+// without Fn/Cmd/Ctrl/Opt/Shift so Fn+F4 and Fn+F5 stay normal). Those codes stay the defaults; Settings can assign others.
+// System-defined media-key events are logged so any other code the keyboard sends shows up in the log.
 
 var keyTapPort: CFMachPort?
 var keyTapSeen = Set<String>()
@@ -1424,18 +1755,20 @@ func logRawKeyOnce(_ msg: String) {
     if keyTapSeen.insert(msg).inserted { log("raw key seen: " + msg) }
 }
 
-enum RawKey { case f4, f5 }
+enum RawKey { case call, mute }
 
 func classifyKey(_ type: CGEventType, _ e: CGEvent) -> RawKey? {
     guard type == .keyDown || type == .keyUp else { return nil }
     let code = e.getIntegerValueField(.keyboardEventKeycode)
     let f = e.flags
-    if code == KEY_SPOTLIGHT { return .f4 }
-    if code == KEY_DICTATION { return .f5 }
-    let mods: CGEventFlags = [.maskSecondaryFn, .maskCommand, .maskControl, .maskAlternate, .maskShift]
-    if code == KEY_F4 && f.intersection(mods).isEmpty { return .f4 }
-    if code == KEY_F5 && f.intersection(mods).isEmpty { return .f5 }
+    // Call wins only when the assignments differ; Settings refuses a shared key.
+    if Settings.shared.callKey.matches(code: code, flags: f) { return .call }
+    if Settings.shared.muteKey.matches(code: code, flags: f) { return .mute }
     return nil
+}
+
+func muteKeyUsesDictation() -> Bool {
+    Settings.shared.muteKey.matchCodes.contains(KEY_DICTATION)
 }
 
 let keyTapCallback: CGEventTapCallBack = { _, type, event, _ in
@@ -1450,8 +1783,12 @@ let keyTapCallback: CGEventTapCallBack = { _, type, event, _ in
             let keyType = Int((data1 & 0xFFFF0000) >> 16)
             let down = ((data1 & 0xFF00) >> 8) == 0x0A
             // Swallow the dictation key's system event even with no call, so it cannot open Siri.
+            // Only while the Mute key is still the default F5 / Dictation key.
             // Volume, brightness, and playback stay in MEDIA_KEYS_PASSED.
-            if Settings.shared.f5Enabled && (f5Swallowing || !MEDIA_KEYS_PASSED.contains(keyType)) {
+            if HotkeyCapture.shared.isRecording {
+                return nil
+            }
+            if Settings.shared.f5Enabled && muteKeyUsesDictation() && (f5Swallowing || !MEDIA_KEYS_PASSED.contains(keyType)) {
                 if down { f5Swallowing = true }
                 log("F5 system key swallowed keyType=\(keyType) " + (down ? "down" : "up"))
                 return nil
@@ -1464,64 +1801,76 @@ let keyTapCallback: CGEventTapCallBack = { _, type, event, _ in
     if code >= 128 || code == KEY_F4 || code == KEY_F5 {
         logRawKeyOnce("keyCode=\(code) \(type == .keyDown ? "down" : "up") flags=0x\(String(event.flags.rawValue, radix: 16))")
     }
+    // Recording a new Call or Mute key takes the next key press and does not start or mute a call.
+    if HotkeyCapture.shared.isRecording && (type == .keyDown || type == .keyUp) {
+        if type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+            let flags = event.flags
+            DispatchQueue.main.async { HotkeyCapture.shared.consider(code: code, flags: flags) }
+        }
+        return nil
+    }
     guard let k = classifyKey(type, event) else { return Unmanaged.passUnretained(event) }
     let isDown = type == .keyDown
     let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
-    // The dictation key (176) always stays in this app. Passing it through opens Siri.
-    if k == .f5 && code == KEY_DICTATION {
+    // The dictation key (176) always stays in this app while it is the Mute key. Passing it through opens Siri.
+    if k == .mute && code == KEY_DICTATION {
         guard Settings.shared.f5Enabled else { return Unmanaged.passUnretained(event) }
         if isDown {
             if !isRepeat {
                 f5Swallowing = true
                 f5EventTapAt = Date()
                 if LiveBadge.shared.state == .none {
-                    log("F5 ignored (no call)")
+                    log("mute key ignored (no call)")
                 } else if Date().timeIntervalSince(f5CarbonAt) < 0.4 {
-                    log("F5 key down swallowed (Cmd+Shift+0 already handled it)")
+                    log("mute key down swallowed (Cmd+Shift+0 already handled it)")
                 } else {
-                    DispatchQueue.main.async { log("F5 key down (raw keyCode \(code))"); MicKey.shared.onPress() }
+                    DispatchQueue.main.async { log("mute key down (raw keyCode \(code))"); MicKey.shared.onPress() }
                 }
             }
         } else {
-            log("F5 key up swallowed (raw keyCode \(code))")
+            log("mute key up swallowed (raw keyCode \(code))")
             if LiveBadge.shared.state != .none && Date().timeIntervalSince(f5CarbonAt) >= 0.4 {
                 DispatchQueue.main.async { MicKey.shared.onRelease() }
             }
         }
         return nil
     }
-    // Plain F4/F5 act while Grok Bot or Hey Grok is in front. In any other app they act only when
-    // "Allow F4 & F5 in other apps" is on; otherwise they go to that app untouched.
+    // Assigned keys act while Grok Bot or Hey Grok is in front. In any other app they act only when
+    // "Allow in other apps" is on; otherwise they go to that app untouched.
     if !Settings.shared.useF4F5PrimaryHotkeys && !grokOrHeyGrokIsFrontmost() {
         f5Swallowing = false
         return Unmanaged.passUnretained(event)
     }
     switch k {
-    case .f4:
+    case .call:
         guard Settings.shared.f4Enabled else { return Unmanaged.passUnretained(event) }
-        if isDown && !isRepeat { DispatchQueue.main.async { log("F4 key (raw keyCode \(code))"); onGrokKey() } }
-    case .f5:
+        if isDown && !isRepeat {
+            let name = Settings.shared.callKey.displayName
+            DispatchQueue.main.async { log("call key \(name) (raw keyCode \(code))"); onGrokKey() }
+        }
+    case .mute:
         guard Settings.shared.f5Enabled else { return Unmanaged.passUnretained(event) }
         if isDown {
             if !isRepeat {
-                // No active Grok call: let F5 through (Dictation etc.).
+                // No active Grok call: let the mute key through, except the Dictation key handled above.
                 f5Swallowing = LiveBadge.shared.state != .none
                 if !f5Swallowing {
-                    log("F5 key down (raw keyCode \(code)): no Grok call, passed through")
+                    log("mute key down (raw keyCode \(code)): no Grok call, passed through")
                     return Unmanaged.passUnretained(event)
                 }
                 f5EventTapAt = Date()
                 // Cmd+Shift+0 is the Carbon fallback. If that hotkey already ran for this
                 // physical press, swallow the key but do not toggle a second time.
                 if Date().timeIntervalSince(f5CarbonAt) < 0.4 {
-                    log("F5 key down swallowed (Cmd+Shift+0 already handled it)")
+                    log("mute key down swallowed (Cmd+Shift+0 already handled it)")
                 } else {
-                    DispatchQueue.main.async { log("F5 key down (raw keyCode \(code))"); MicKey.shared.onPress() }
+                    let name = Settings.shared.muteKey.displayName
+                    DispatchQueue.main.async { log("mute key \(name) down (raw keyCode \(code))"); MicKey.shared.onPress() }
                 }
             } else if !f5Swallowing { return Unmanaged.passUnretained(event) }
         } else {
             if !f5Swallowing { return Unmanaged.passUnretained(event) }
-            log("F5 key up swallowed (raw keyCode \(code))")
+            log("mute key up swallowed (raw keyCode \(code))")
             if Date().timeIntervalSince(f5CarbonAt) >= 0.4 {
                 DispatchQueue.main.async { MicKey.shared.onRelease() }
             }
@@ -1549,7 +1898,7 @@ enum KeyTap {
         let src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), src, .commonModes)
         CGEvent.tapEnable(tap: port, enable: true)
-        log("event tap on (raw F4 = keyCode 177/118, F5 = keyCode 176/96; inputMonitoring=\(listen ? "granted" : "not needed/NOT granted"))")
+        log("event tap on (call key \(Settings.shared.callKey.displayName), mute key \(Settings.shared.muteKey.displayName); inputMonitoring=\(listen ? "granted" : "not needed/NOT granted"))")
     }
 }
 
@@ -2450,6 +2799,55 @@ final class IdleInputLevel {
 
 // MARK: - Settings window
 
+struct HotkeyAssignRow: View {
+    let symbol: String
+    let title: String
+    let detail: String
+    let slot: String
+    let keyName: String
+    @Binding var isOn: Bool
+    @ObservedObject var s = Settings.shared
+
+    var recording: Bool { s.recordingSlot == slot }
+
+    var assigned: AssignedHotkey { slot == "call" ? s.callKey : s.muteKey }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: 12) {
+                IconBadge(symbol: symbol, tint: UI.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+                    Text(detail).font(.system(size: 11.5)).foregroundStyle(UI.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 12)
+                Button(recording ? "Press a key" : keyName) {
+                    if recording { HotkeyCapture.shared.cancel() }
+                    else { HotkeyCapture.shared.begin(slot) }
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(recording ? UI.accent : Color.white.opacity(0.10)))
+                .overlay(Capsule().stroke(Color.white.opacity(recording ? 0 : 0.12), lineWidth: 1))
+                Toggle("", isOn: $isOn).toggleStyle(MacSwitchStyle()).labelsHidden()
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            if let warning = plainNavKeyWarning(slot: slot, key: assigned, enabled: isOn, allowInOtherApps: s.useF4F5PrimaryHotkeys) {
+                Text(warning)
+                    .font(.system(size: 11.5)).foregroundStyle(Color.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 10)
+            }
+        }
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var s = Settings.shared
     var openTour: () -> Void = {}
@@ -2503,7 +2901,7 @@ struct SettingsView: View {
             SectionLabel(text: "Flash overlays").padding(.bottom, 8)
             Card {
                 SliderRow(symbol: "rectangle.expand.vertical", title: "Flash overlay size",
-                          detail: "Size of the F4 and F5 flash overlays, from 50% to 300%.",
+                          detail: "Size of the Call key and Mute key flash overlays, from 50% to 300%.",
                           value: $s.overlayScale, range: 0.5...3.0, step: 0.05,
                           text: "\(Int((s.overlayScale * 100).rounded()))%")
 
@@ -2518,23 +2916,37 @@ struct SettingsView: View {
 
             SectionLabel(text: "Shortcuts").padding(.top, 20).padding(.bottom, 8)
             Card {
-                SettingRow(symbol: "keyboard", title: "Allow F4 & F5 in other apps",
+                SettingRow(symbol: "keyboard", title: "Allow in other apps",
                            detail: useF4F5Primary
-                               ? "On: F4 and F5 work from any app, so they no longer do their normal job in other apps. They always work when Grok Bot or Hey Grok is in front."
-                               : "Off: F4 and F5 always work when Grok Bot or Hey Grok is in front, and work normally in other apps. Turn on to let them work from any app.",
+                               ? "On: the Call key (\(s.callKey.displayName)) and Mute key (\(s.muteKey.displayName)) work from any app, so they no longer do their normal job in other apps. They always work when Grok Bot or Hey Grok is in front."
+                               : "Off: the Call key and Mute key always work when Grok Bot or Hey Grok is in front, and keep their normal job in other apps. Turn on to let them work from any app.",
                            isOn: Binding(get: { s.useF4F5PrimaryHotkeys }, set: { s.setF4F5Primary($0) }))
                 RowDivider()
-                SettingRow(symbol: "waveform", title: "F4 voice toggle",
-                           detail: "Tap F4 from any app to bring Grok Bot forward and start voice. Tap again to end it.",
-                           isOn: $s.f4Enabled)
+                HotkeyAssignRow(symbol: "waveform", title: "Call key",
+                                detail: "Tap to start a voice chat, tap again to hang up. Default is F4. Click the key, then press a function key, an arrow key, Tab, or a key with modifiers.",
+                                slot: "call", keyName: s.callKey.displayName, isOn: $s.f4Enabled)
                 RowDivider()
-                SettingRow(symbol: "mic.fill", title: "F5 microphone",
-                           detail: "Tap F5 to mute or unmute. A tap stays there. Click the menu-bar icon to do the same.",
-                           isOn: $s.f5Enabled)
+                HotkeyAssignRow(symbol: "mic.fill", title: "Mute key",
+                                detail: "Tap to mute or unmute. Hold for push-to-talk. Default is F5. Click the key, then press a function key, an arrow key, Tab, or a key with modifiers.",
+                                slot: "mute", keyName: s.muteKey.displayName, isOn: $s.f5Enabled)
                 RowDivider(inset: 84)
                 SettingRow(symbol: "hand.tap.fill", title: "Push-to-talk",
-                           detail: "Hold F5 about half a second while muted to talk; release to mute again. A shorter tap just unmutes.",
+                           detail: "Hold the Mute key about half a second while muted to talk; release to mute again. A shorter tap just unmutes.",
                            indented: true, disabled: !s.f5Enabled, isOn: $s.pttEnabled)
+                if !s.hotkeyAssignNote.isEmpty {
+                    RowDivider()
+                    Text(s.hotkeyAssignNote)
+                        .font(.system(size: 11.5)).foregroundStyle(Color.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 16).padding(.vertical, 10)
+                }
+                RowDivider()
+                HStack {
+                    Spacer()
+                    Button("Reset keys to defaults") { s.resetHotkeysToDefaults() }
+                        .buttonStyle(.bordered)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 10)
             }
 
             SectionLabel(text: "Voice").padding(.top, 20).padding(.bottom, 8)
@@ -2543,8 +2955,8 @@ struct SettingsView: View {
                            detail: "Show the big voice and microphone flashes at the bottom right.",
                            isOn: $s.overlaysEnabled)
                 RowDivider()
-                SettingRow(symbol: "play.circle", title: "Start voice when F4 opens Grok",
-                           detail: "When off, F4 only opens or brings Grok Bot forward without starting voice.",
+                SettingRow(symbol: "play.circle", title: "Start voice when the Call key opens Grok",
+                           detail: "When off, the Call key only opens or brings Grok Bot forward without starting voice.",
                            isOn: $s.startVoiceWhenF4Opens)
                 RowDivider()
                 SettingRow(symbol: "ear.badge.waveform", title: "Say 'hey Grok'",
@@ -2560,7 +2972,7 @@ struct SettingsView: View {
                 WakeSensitivityChoices()
                 RowDivider()
                 SettingRow(symbol: "minus.rectangle", title: "Minimize Grok after hanging up",
-                           detail: "When on, Grok minimizes after F4 ends a voice chat.",
+                           detail: "When on, Grok minimizes after the Call key ends a voice chat.",
                            isOn: $s.minimizeAfterHangUp)
             }
 
@@ -2609,11 +3021,11 @@ struct F4F5WarningView: View {
                     Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 18, weight: .semibold)).foregroundStyle(.orange)
                 }
                 .frame(width: 36, height: 36)
-                Text("Allow F4 & F5 in other apps?")
+                Text("Allow these keys in other apps?")
                     .font(.system(size: 16, weight: .bold)).foregroundStyle(.white)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text("F4 and F5 already work whenever Grok Bot or Hey Grok is in front. Turning this on takes over F4 and F5 in every other app too. These shortcuts in other apps will stop working:")
+            Text("The Call key (\(Settings.shared.callKey.displayName)) and Mute key (\(Settings.shared.muteKey.displayName)) already work whenever Grok Bot or Hey Grok is in front. Turning this on takes over those keys in every other app too. While F4 and F5 are the defaults, these shortcuts in other apps will stop working:")
                 .font(.system(size: 12.5)).foregroundStyle(UI.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 0) {
@@ -2666,17 +3078,17 @@ let tourPages: [TourPage] = [
              body: "Your keyboard shortcuts for Grok voice chat and your microphone, all in one small menu-bar app.",
              points: [("menubar.rectangle", "Look for the Grok face in the menu bar"),
                       ("hand.tap", "Click it for Settings and this tour")]),
-    TourPage(image: "grok-logo-green", symbol: nil, title: "F4 starts and ends voice",
-             body: "F4 works from any app, even when Grok Bot is closed. It brings Grok Bot forward and toggles voice.",
-             points: [("1.circle", "Tap F4 once, or say hey Grok, to start voice chat"),
-                      ("2.circle", "Tap F4 again to end it"),
+    TourPage(image: "grok-logo-green", symbol: nil, title: "The Call key starts and ends voice",
+             body: "The Call key defaults to F4 and can be changed in Settings. It brings Grok Bot forward and toggles voice.",
+             points: [("1.circle", "Tap the Call key once, or say hey Grok, to start voice chat"),
+                      ("2.circle", "Tap the Call key again to end it"),
                       ("hand.raised", "A quick second press is ignored, so a double tap won't flip it back"),
-                      ("macwindow", "Works from anywhere and brings Grok Bot to the front"),
-                      ("play.circle", "\"Start voice when F4 opens Grok\" can make F4 only bring Grok forward")]),
-    TourPage(image: nil, symbol: "mic.fill", title: "F5 controls your microphone",
-             body: "Mute and unmute Grok's mic from any app during a call. Clicking the menu-bar icon does the same; right-click opens the menu.",
-             points: [("hand.tap", "Tap F5 to mute or unmute"),
-                      ("hand.point.up.left", "Hold F5 to talk while muted, then release to mute again")]),
+                      ("macwindow", "Works when Grok Bot or Hey Grok is in front, and brings Grok Bot forward"),
+                      ("play.circle", "\"Start voice when the Call key opens Grok\" can make it only bring Grok forward")]),
+    TourPage(image: nil, symbol: "mic.fill", title: "The Mute key controls your microphone",
+             body: "The Mute key defaults to F5 and can be changed in Settings. Clicking the menu-bar icon does the same; right-click opens the menu.",
+             points: [("hand.tap", "Tap the Mute key to mute or unmute"),
+                      ("hand.point.up.left", "Hold the Mute key to talk while muted, then release to mute again")]),
     TourPage(image: "AppIconSource", symbol: nil, title: "The icon shows voice",
              body: "A green-to-red Grok face with a white microphone.",
              points: [("circle.fill", "Green means voice is on"),
@@ -2684,11 +3096,12 @@ let tourPages: [TourPage] = [
                       ("mic.fill", "The microphone means voice")]),
     TourPage(image: nil, symbol: "slider.horizontal.3", title: "Make it yours in Settings",
              body: "Each feature switches on and off on its own, and changes apply right away.",
-             points: [("switch.2", "Turn F4, F5, push-to-talk or overlays off"),
+             points: [("switch.2", "Turn the Call key, Mute key, push-to-talk or overlays off"),
+                      ("keyboard", "Call key defaults to F4 and Mute key defaults to F5. In Settings you can assign a function key, an arrow key, Tab, or a key with modifiers"),
                       ("ear.badge.waveform", "\"Hey Grok\" starts a call, or unmutes when the mic is muted"),
                       ("timer", "Auto-close idle voice chats after 1, 5, 10, 15, 30, 45 or 60 minutes, or never"),
-                      ("minus.rectangle", "Optional: minimize Grok after F4 hangs up (off by default)"),
-                      ("power", "Open at login. Reset to defaults restores auto-close to 15 minutes")]),
+                      ("minus.rectangle", "Optional: minimize Grok after the Call key hangs up (off by default)"),
+                      ("power", "Open at login. Reset to defaults restores auto-close to 15 minutes and the keys to F4 and F5")]),
 ]
 
 struct TourView: View {
@@ -2834,7 +3247,10 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ n: Notification) {
         if let w = n.object as? NSWindow, w == tourWindow { Settings.shared.tourDone = true }
-        if let w = n.object as? NSWindow, w == settingsWindow { statusTimer?.invalidate() }
+        if let w = n.object as? NSWindow, w == settingsWindow {
+            statusTimer?.invalidate()
+            HotkeyCapture.shared.cancel()
+        }
     }
 }
 
@@ -2918,8 +3334,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             it.image = img
             menu.addItem(it)
         }
-        state("F4 voice toggle", on: s.f4Enabled, symbol: "waveform")
-        state("F5 microphone", on: s.f5Enabled, symbol: s.f5Enabled ? "mic" : "mic.slash")
+        state("Call key \(s.callKey.displayName)", on: s.f4Enabled, symbol: "waveform")
+        state("Mute key \(s.muteKey.displayName)", on: s.f5Enabled, symbol: s.f5Enabled ? "mic" : "mic.slash")
         if !s.accessibilityOK {
             let warn = NSMenuItem(title: "Accessibility not granted", action: #selector(openAccessibility), keyEquivalent: "")
             warn.target = self
