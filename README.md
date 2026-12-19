@@ -30,7 +30,7 @@ While the defaults are in place, Hey Grok reads the physical F4 (Spotlight/searc
 | Any other app, **"Allow in other apps" on** | Starts or ends voice | Controls the mic during a call |
 
 **Call key (voice toggle, default F4)**
-- Brings Grok Bot forward (launches it if it isn't running, unhides it and unminimizes its windows), then presses **"Hang up"** if a call is running, or starts voice otherwise. If the message bar already has typed text, the Call key still starts voice and leaves that text alone.
+- Brings Grok Bot forward (launches it if it isn't running, unhides it and unminimizes its windows), then presses **"Hang up"** if a call is running, or starts voice otherwise. If the message bar already has typed text, the Call key sets that text aside, starts voice, then restores the text and the original clipboard. It never sends the text.
 - Shows a green Grok face with **VOICE ON**, or a red one with **VOICE OFF**, in the bottom-right corner.
 - A second press within 0.5 seconds is ignored, so a double tap won't flip the call back.
 - If **"Start voice when the Call key opens Grok"** is off and Grok Bot wasn't in front, the Call key only brings Grok Bot forward.
@@ -160,12 +160,13 @@ Activity is logged to ~/Library/Logs/GrokVoice.log.
 
 | File | What it is |
 |---|---|
-| GrokVoice.swift | Launch flags and app entry |
+| main.swift | Launch flags and app entry |
 | Log.swift | Log file helper and shared timings |
 | SettingsStore.swift | Saved settings, including a one-time read of the old F4/F5 setting names |
 | Hotkeys.swift | Assigned keys, Settings key recording, event tap, and fallback hotkeys |
 | GrokAccessibility.swift | One Accessibility snapshot of Grok Bot, plus window reveal and mouse clicks |
 | VoiceSession.swift | Call key, wake word, and auto-close start or hang up |
+| TypedTextStart.swift | Start voice when the message bar already has text, then restore that text |
 | MicKey.swift | Mute key, push-to-talk, and menu-bar mic click |
 | WakeWord.swift | "hey Grok" listening and matching |
 | AutoClose.swift | Idle hang-up |
