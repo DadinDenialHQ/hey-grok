@@ -53,8 +53,8 @@ The fallback shortcuts **F18** (same as the Call key) and **Command+Shift+0** (s
 
 **Call key** (default F4)
 - Brings Grok Bot forward, launching it if needed. A window that is already visible is not raised. A hidden or minimized window is raised, and a missing window is reopened.
-- Starts voice by clicking the center of **Start voice chat**. If that control is hidden or has no clickable frame, Hey Grok presses it through Accessibility. If the exact name is missing, Hey Grok looks for the same control by identifier or a close name, including a voice or mic button beside **Send**, and also checks Grok Bot's menu bar. If the click does not flip the call on within about 2 seconds, Hey Grok presses the control through Accessibility once. Hanging up uses the same click, with Accessibility press only as the fallback.
-- Grok Bot shows **Start voice chat** only while the composer is empty. If the message bar already has typed text, the Call key sets that text aside, starts voice, then restores the text and the original clipboard. It never sends the text. Saying **"hey Grok"** with no call running uses the same path.
+- Starts voice by clicking the center of **Start voice chat**. If that control is hidden or has no clickable frame, Hey Grok presses it through Accessibility. Hey Grok presses only a control named exactly **Start voice chat**, including that same name in Grok Bot's menu bar. If the click does not flip the call on within about 2 seconds, Hey Grok presses the control through Accessibility once. Hanging up uses the same click, with Accessibility press only as the fallback.
+- Grok Bot shows **Start voice chat** only while the composer is empty. If the message bar already has typed text, the Call key sets that text aside, starts voice, then restores the text. The clipboard is used only if Accessibility cannot edit the bar. It never sends the text. Saying **"hey Grok"** with no call running uses the same path.
 - Saying **"hey Grok"** with no call running starts voice the same way. See [Wake word](wake-word.md).
 - A second press within 0.5 seconds is ignored.
 - If **"Start voice when the Call key opens Grok"** is off and Grok Bot wasn't in front, the Call key only brings Grok Bot forward.
@@ -69,7 +69,7 @@ The fallback shortcuts **F18** (same as the Call key) and **Command+Shift+0** (s
 
 If you have already typed in Grok Bot's message bar, the Call key still starts a voice chat. Hey Grok never presses Send.
 
-Grok Bot's own docs say **Start voice chat** shows only when the composer is empty. Once the bar has text, that waveform button is hidden and a **Send** button may appear. Hey Grok copies the bar text, clears the bar so **Start voice chat** appears, presses that button, then puts the text back and restores whatever was on the clipboard. The wake word uses the same path. `~/Library/Logs/GrokVoice.log` records that the text was set aside and restored.
+Grok Bot's own docs say **Start voice chat** shows only when the composer is empty. Once the bar has text, that waveform button is hidden and a **Send** button may appear. Hey Grok sets the Prompt bar aside with Accessibility, clears the bar so **Start voice chat** appears, presses that button, then puts the text back. The clipboard is used only if Accessibility cannot edit the bar, and the original clipboard is restored unless you copied something new. The wake word uses the same path. `~/Library/Logs/GrokVoice.log` records that the text was set aside and restored.
 
 ## Other details
 

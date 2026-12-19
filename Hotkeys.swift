@@ -315,9 +315,19 @@ func classifyKey(_ type: CGEventType, _ e: CGEvent, policy: KeyTapSnapshot) -> R
 enum KeyDisposition {
     case pass
     case swallow
-    case swallowCallDown
-    case swallowMuteDown
-    case swallowMuteUp
+    case fireCall
+    case fireMuteDown
+    case fireMuteUp
+}
+
+// Documented NSSystemDefined aux keys (ev_keymap.h 0...23): volume, brightness, eject,
+// Launchpad, play, and the rest. The dictation/mic key itself is keyCode 176. A companion
+// aux event, when the keyboard sends one, is not one of those documented types.
+let DOCUMENTED_AUX_KEY_TYPES: Set<Int> = Set(0...23)
+let MUTE_SWALLOW_TIMEOUT: TimeInterval = 1.0
+
+func isDictationAuxKeyType(_ keyType: Int) -> Bool {
+    !DOCUMENTED_AUX_KEY_TYPES.contains(keyType)
 }
 
 func decideKey(_ type: CGEventType, event: CGEvent, policy: KeyTapSnapshot, muteSwallowing: Bool, carbonAt: Date) -> (KeyDisposition, Bool) {
@@ -338,10 +348,10 @@ func decideKey(_ type: CGEventType, event: CGEvent, policy: KeyTapSnapshot, mute
                 return (.swallow, swallowing)
             }
             if Date().timeIntervalSince(carbonAt) < 0.4 { return (.swallow, swallowing) }
-            return (.swallowMuteDown, swallowing)
+            return (.fireMuteDown, swallowing)
         }
         if policy.callActive && Date().timeIntervalSince(carbonAt) >= 0.4 {
-            return (.swallowMuteUp, false)
+            return (.fireMuteUp, false)
         }
         return (.swallow, false)
     }
@@ -353,7 +363,7 @@ func decideKey(_ type: CGEventType, event: CGEvent, policy: KeyTapSnapshot, mute
     switch k {
     case .call:
         guard policy.callEnabled else { return (.pass, swallowing) }
-        if isDown && !isRepeat { return (.swallowCallDown, swallowing) }
+        if isDown && !isRepeat { return (.fireCall, swallowing) }
         return (.swallow, swallowing)
     case .mute:
         guard policy.muteEnabled else { return (.pass, swallowing) }
@@ -362,15 +372,30 @@ func decideKey(_ type: CGEventType, event: CGEvent, policy: KeyTapSnapshot, mute
                 swallowing = policy.callActive
                 if !swallowing { return (.pass, false) }
                 if Date().timeIntervalSince(carbonAt) < 0.4 { return (.swallow, swallowing) }
-                return (.swallowMuteDown, swallowing)
+                return (.fireMuteDown, swallowing)
             }
             if !swallowing { return (.pass, swallowing) }
             return (.swallow, swallowing)
         }
         if !swallowing { return (.pass, swallowing) }
-        if Date().timeIntervalSince(carbonAt) >= 0.4 { return (.swallowMuteUp, false) }
+        if Date().timeIntervalSince(carbonAt) >= 0.4 { return (.fireMuteUp, false) }
         return (.swallow, false)
     }
+}
+
+// System aux keys: pass volume, play, brightness, eject, Launchpad, and every other documented type.
+// Swallow only the dictation/mic companion type, and only while the Mute key is assigned to dictation.
+func decideAuxKey(keyType: Int, down: Bool, policy: KeyTapSnapshot, muteSwallowing: Bool) -> (KeyDisposition, Bool) {
+    if policy.recording { return (.swallow, muteSwallowing) }
+    guard policy.muteEnabled && policy.muteUsesDictation && isDictationAuxKeyType(keyType) else {
+        return (.pass, muteSwallowing)
+    }
+    if down {
+        log("Mute system key swallowed keyType=\(keyType) down")
+        return (.swallow, true)
+    }
+    log("Mute system key swallowed keyType=\(keyType) up")
+    return (.swallow, false)
 }
 
 // MARK: - Raw key capture (no Karabiner needed)
@@ -378,13 +403,30 @@ func decideKey(_ type: CGEventType, event: CGEvent, policy: KeyTapSnapshot, mute
 var keyTapPort: CFMachPort?
 var keyTapSeen = Set<String>()
 var f5Swallowing = false
+var f5SwallowingAt = Date.distantPast
 var f5EventTapAt = Date.distantPast
 var f5CarbonAt = Date.distantPast
 
-let MEDIA_KEYS_PASSED: Set<Int> = [0, 1, 2, 3, 7, 16, 17, 18, 19, 20, 21, 22]
-
 func logRawKeyOnce(_ msg: String) {
     if keyTapSeen.insert(msg).inserted { log("raw key seen: " + msg) }
+}
+
+func noteMuteSwallowing(_ swallowing: Bool) {
+    if swallowing && !f5Swallowing { f5SwallowingAt = Date() }
+    if swallowing && MicKey.shared.down { f5SwallowingAt = Date() }
+    f5Swallowing = swallowing
+}
+
+func resetStuckMuteSwallow() {
+    guard f5Swallowing else { return }
+    if MicKey.shared.down {
+        f5SwallowingAt = Date()
+        return
+    }
+    if Date().timeIntervalSince(f5SwallowingAt) >= MUTE_SWALLOW_TIMEOUT {
+        f5Swallowing = false
+        log("mute key swallow reset (no up within 1 s)")
+    }
 }
 
 let keyTapCallback: CGEventTapCallBack = { _, type, event, _ in
@@ -393,19 +435,20 @@ let keyTapCallback: CGEventTapCallBack = { _, type, event, _ in
         log("key tap re-enabled after \(type == .tapDisabledByTimeout ? "timeout" : "user input")")
         return Unmanaged.passUnretained(event)
     }
+    resetStuckMuteSwallow()
     let policy = KeyTapStateStore.shared.current()
     if type.rawValue == 14 {   // NSSystemDefined (media keys)
         if let ns = NSEvent(cgEvent: event), ns.subtype.rawValue == 8 {
             let data1 = ns.data1
             let keyType = Int((data1 & 0xFFFF0000) >> 16)
             let down = ((data1 & 0xFF00) >> 8) == 0x0A
-            if policy.recording { return nil }
-            if policy.muteEnabled && policy.muteUsesDictation && (f5Swallowing || !MEDIA_KEYS_PASSED.contains(keyType)) {
-                if down { f5Swallowing = true }
-                log("Mute system key swallowed keyType=\(keyType) " + (down ? "down" : "up"))
-                return nil
+            let (disposition, swallowing) = decideAuxKey(keyType: keyType, down: down, policy: policy, muteSwallowing: f5Swallowing)
+            noteMuteSwallowing(swallowing)
+            if disposition == .pass {
+                logRawKeyOnce("system-defined keyType=\(keyType)" + (down ? " down" : " up"))
+                return Unmanaged.passUnretained(event)
             }
-            logRawKeyOnce("system-defined keyType=\(keyType)" + (down ? " down" : " up"))
+            return nil
         }
         return Unmanaged.passUnretained(event)
     }
@@ -421,22 +464,22 @@ let keyTapCallback: CGEventTapCallBack = { _, type, event, _ in
         return nil
     }
     let (disposition, swallowing) = decideKey(type, event: event, policy: policy, muteSwallowing: f5Swallowing, carbonAt: f5CarbonAt)
-    f5Swallowing = swallowing
+    noteMuteSwallowing(swallowing)
     switch disposition {
     case .pass:
         return Unmanaged.passUnretained(event)
     case .swallow:
         return nil
-    case .swallowCallDown:
+    case .fireCall:
         let name = policy.callKey.displayName
         DispatchQueue.main.async { log("call key \(name) (raw keyCode \(code))"); onGrokKey() }
         return nil
-    case .swallowMuteDown:
+    case .fireMuteDown:
         f5EventTapAt = Date()
         let name = policy.muteKey.displayName
         DispatchQueue.main.async { log("mute key \(name) down (raw keyCode \(code))"); MicKey.shared.onPress() }
         return nil
-    case .swallowMuteUp:
+    case .fireMuteUp:
         log("mute key up swallowed (raw keyCode \(code))")
         DispatchQueue.main.async { MicKey.shared.onRelease() }
         return nil

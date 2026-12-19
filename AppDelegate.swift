@@ -115,6 +115,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSWorkspace.shared.open(url)
         }
     }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        TypedTextStart.shared.restoreClipboardOnQuit()
+    }
 }
 
 // MARK: - Snapshots

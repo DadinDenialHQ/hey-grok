@@ -5,15 +5,33 @@ import ApplicationServices
 // Grok swaps "Start voice chat" for "Send message" once the bar has text, so the typed text is set aside,
 // "Start voice chat" is pressed, and the text goes back into the bar once the call is live.
 // The text is never sent: Send and Return are never pressed.
+// Accessibility sets the Prompt bar when it can. The clipboard is used only if that set fails.
 
 struct SavedPasteboardItem {
     var entries: [(NSPasteboard.PasteboardType, Data)]
 }
 
+func pasteboardItemData(_ item: NSPasteboardItem, _ type: NSPasteboard.PasteboardType) -> Data? {
+    if let data = item.data(forType: type) { return data }
+    if let string = item.string(forType: type) { return string.data(using: .utf8) }
+    if let plist = item.propertyList(forType: type) {
+        return try? PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0)
+    }
+    return nil
+}
+
 func savePasteboard() -> [SavedPasteboardItem] {
     let pb = NSPasteboard.general
     return (pb.pasteboardItems ?? []).map { item in
-        SavedPasteboardItem(entries: item.types.compactMap { t in item.data(forType: t).map { (t, $0) } })
+        var entries: [(NSPasteboard.PasteboardType, Data)] = []
+        for type in item.types {
+            if let data = pasteboardItemData(item, type) {
+                entries.append((type, data))
+            } else {
+                log("  typed text: clipboard type \(type.rawValue) had no data to save")
+            }
+        }
+        return SavedPasteboardItem(entries: entries)
     }
 }
 
@@ -85,6 +103,10 @@ final class TypedTextStart {
     var active = false
     var savedText = ""
     var savedClipboard: [SavedPasteboardItem] = []
+    var clipboardOwned = false
+    var pasteboardChangeCount = -1
+    var clipboardSettled = false
+    var draftLeftOnClipboard = false
     var cleared = false
     var completion: ((Bool) -> Void)?
 
@@ -118,12 +140,14 @@ final class TypedTextStart {
         cleared = false
         savedText = raw
         self.completion = completion
-        savedClipboard = savePasteboard()
-        log("  typed text: message bar has \"\(shortText(raw))\" and no Start voice chat; saved clipboard (\(savedClipboard.count) item(s))")
-        putTextOnPasteboard(raw)
-        log("  typed text: safety copy of the text put on the clipboard")
+        savedClipboard = []
+        clipboardOwned = false
+        pasteboardChangeCount = -1
+        clipboardSettled = false
+        draftLeftOnClipboard = false
+        log("  typed text: message bar has \"\(shortText(raw))\" and no Start voice chat")
 
-        // Step 1: clear the bar. AX set first, keyboard cut only if that fails.
+        // Step 1: clear the bar with Accessibility. Keyboard cut only if that fails.
         if axSetElementValue(bar, "") {
             after(0.15) {
                 let now = self.currentBar()?.1 ?? ""
@@ -146,25 +170,58 @@ final class TypedTextStart {
         DispatchQueue.main.asyncAfter(deadline: .now() + s, execute: block)
     }
 
-    // Focus the bar, confirm it has focus, then Cmd+A and Cmd+X.
+    // Focus the bar, confirm Grok is frontmost and the Prompt bar is focused.
     func focusBar(_ bar: AXUIElement) -> Bool {
         _ = AXUIElementSetAttributeValue(bar, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         return grokIsFrontmost() && axIsFocused(bar)
     }
 
+    func barReadyForKeys() -> AXUIElement? {
+        guard grokIsFrontmost(), let (el, _) = currentBar(), focusBar(el) else { return nil }
+        guard grokIsFrontmost() && axIsFocused(el) else { return nil }
+        return el
+    }
+
+    func postCommandKeyIfBarFocused(_ key: CGKeyCode) -> Bool {
+        guard barReadyForKeys() != nil else {
+            log("  typed text: Grok is not frontmost or the Prompt bar is not focused, not sending keys")
+            return false
+        }
+        return postCommandKey(key)
+    }
+
+    func takeClipboardForFallback() {
+        guard !clipboardOwned else { return }
+        savedClipboard = savePasteboard()
+        putTextOnPasteboard(savedText)
+        pasteboardChangeCount = NSPasteboard.general.changeCount
+        clipboardOwned = true
+        clipboardSettled = false
+        log("  typed text: Accessibility could not edit the bar; saved clipboard (\(savedClipboard.count) item(s)) and put the draft on the clipboard")
+    }
+
     func keyboardClear(_ bar: AXUIElement) {
-        guard let (el, _) = currentBar() ?? Optional((bar, "")), focusBar(el) else {
+        takeClipboardForFallback()
+        guard barReadyForKeys() != nil else {
             log("  typed text: could not focus the message bar, not sending keys")
             failBeforeStart(barCleared: false)
             return
         }
-        _ = postCommandKey(KEY_A)
+        guard postCommandKeyIfBarFocused(KEY_A) else {
+            failBeforeStart(barCleared: false)
+            return
+        }
         after(0.08) {
-            _ = postCommandKey(KEY_X)
+            guard self.postCommandKeyIfBarFocused(KEY_X) else {
+                self.failBeforeStart(barCleared: false)
+                return
+            }
             self.after(0.25) {
                 let now = self.currentBar()?.1 ?? ""
                 if now.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     self.cleared = true
+                    // Cmd+X writes the draft back onto the clipboard. That write is still ours.
+                    if self.clipboardOwned { self.pasteboardChangeCount = NSPasteboard.general.changeCount }
                     log("  typed text: cleared the bar with Cmd+A, Cmd+X")
                     self.waitForStartButton(deadline: Date().addingTimeInterval(2.0))
                 } else {
@@ -236,24 +293,23 @@ final class TypedTextStart {
         }
     }
 
-    // Put the saved text back: AX set first, then focus + Cmd+V. Verify by reading the bar.
+    // Put the saved text back: AX set first, then focus + Cmd+V only if AX set fails. Verify by reading the bar.
     func restoreText(_ done: @escaping (Bool) -> Void) {
         guard let (bar, now) = currentBar() else {
             log("  typed text: message bar not found for restore")
-            leaveOnClipboard()
+            leaveDraftOnClipboard()
             done(false)
             return
         }
         if sameBarText(now, savedText) {
             log("  typed text: bar already has the saved text")
-            clipboardBack()
             done(true)
             return
         }
         if !now.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            // Something else is in the bar now (Drey typed). Don't overwrite it.
+            // Something else is in the bar now. Don't overwrite it.
             log("  typed text: bar has other text now (\"\(shortText(now))\"), not overwriting")
-            leaveOnClipboard()
+            leaveDraftOnClipboard()
             done(false)
             return
         }
@@ -262,7 +318,6 @@ final class TypedTextStart {
                 let v = self.currentBar()?.1 ?? ""
                 if sameBarText(v, self.savedText) {
                     log("  typed text: put back in the bar with Accessibility, verified")
-                    self.clipboardBack()
                     done(true)
                 } else {
                     log("  typed text: Accessibility restore did not stick, trying Cmd+V")
@@ -276,43 +331,71 @@ final class TypedTextStart {
     }
 
     func pasteBack(_ done: @escaping (Bool) -> Void) {
-        // Make sure the clipboard holds the saved text before pasting.
-        if NSPasteboard.general.string(forType: .string) != savedText { putTextOnPasteboard(savedText) }
-        guard let (bar, _) = currentBar(), focusBar(bar) else {
-            log("  typed text: could not focus the message bar for paste")
-            leaveOnClipboard()
+        takeClipboardForFallback()
+        if NSPasteboard.general.changeCount != pasteboardChangeCount {
+            log("  typed text: clipboard changed before paste, not pasting")
             done(false)
             return
         }
-        _ = postCommandKey(KEY_V)
+        if NSPasteboard.general.string(forType: .string) != savedText {
+            putTextOnPasteboard(savedText)
+            pasteboardChangeCount = NSPasteboard.general.changeCount
+        }
+        guard postCommandKeyIfBarFocused(KEY_V) else {
+            log("  typed text: could not focus the message bar for paste")
+            leaveDraftOnClipboard()
+            done(false)
+            return
+        }
         after(0.3) {
             let v = self.currentBar()?.1 ?? ""
             if sameBarText(v, self.savedText) {
                 log("  typed text: pasted back in the bar, verified")
-                self.clipboardBack()
                 done(true)
             } else {
                 log("  typed text: paste did not restore the bar (now \"\(shortText(v))\")")
-                self.leaveOnClipboard()
+                self.leaveDraftOnClipboard()
                 done(false)
             }
         }
     }
 
-    func clipboardBack() {
+    func leaveDraftOnClipboard() {
+        if NSPasteboard.general.string(forType: .string) != savedText { putTextOnPasteboard(savedText) }
+        pasteboardChangeCount = NSPasteboard.general.changeCount
+        draftLeftOnClipboard = true
+        clipboardSettled = true
+        log("  typed text: draft could not go back in the bar, so it was left on the clipboard")
+    }
+
+    // Always-run clipboard restore. Skip if the user copied something new, or if the draft had to stay on the clipboard.
+    func settleClipboard() {
+        guard clipboardOwned, !clipboardSettled else { return }
+        clipboardSettled = true
+        if draftLeftOnClipboard { return }
+        if NSPasteboard.general.changeCount != pasteboardChangeCount {
+            log("  typed text: clipboard changed after Hey Grok wrote it, leaving the new clipboard alone")
+            return
+        }
         restorePasteboard(savedClipboard)
         log("  typed text: original clipboard restored")
     }
 
-    func leaveOnClipboard() {
-        if NSPasteboard.general.string(forType: .string) != savedText { putTextOnPasteboard(savedText) }
-        log("  typed text left on clipboard")
+    func restoreClipboardOnQuit() {
+        guard active else { return }
+        if cleared, let (bar, now) = currentBar(), now.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            _ = axSetElementValue(bar, savedText)
+        }
+        if cleared && !draftLeftOnClipboard {
+            let now = currentBar()?.1 ?? ""
+            if !sameBarText(now, savedText) { leaveDraftOnClipboard() }
+        }
+        settleClipboard()
+        active = false
     }
 
     func failBeforeStart(barCleared: Bool) {
         if !barCleared && !cleared {
-            // The bar was never emptied. Just put the clipboard back.
-            clipboardBack()
             finish(false)
             return
         }
@@ -320,9 +403,12 @@ final class TypedTextStart {
     }
 
     func finish(_ started: Bool) {
+        settleClipboard()
         active = false
         let c = completion
         completion = nil
+        savedClipboard = []
+        clipboardOwned = false
         c?(started)
     }
 }

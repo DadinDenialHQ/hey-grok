@@ -10,7 +10,7 @@
 - **Auto-close** hangs up an idle voice chat. The default is 15 minutes.
 - **The menu bar icon** shows whether a call is live or muted.
 
-Requires macOS 13 or later and Grok Bot installed in Applications. Current version: 1.3.0.
+Requires macOS 13 or later and Grok Bot installed in Applications. Current version: 1.3.1.
 
 ## Always there, in the menu bar
 
@@ -30,7 +30,7 @@ While the defaults are in place, Hey Grok reads the physical F4 (Spotlight/searc
 | Any other app, **"Allow in other apps" on** | Starts or ends voice | Controls the mic during a call |
 
 **Call key (voice toggle, default F4)**
-- Brings Grok Bot forward (launches it if it isn't running, unhides it and unminimizes its windows), then presses **"Hang up"** if a call is running, or starts voice otherwise. If the message bar already has typed text, the Call key sets that text aside, starts voice, then restores the text and the original clipboard. It never sends the text.
+- Brings Grok Bot forward (launches it if it isn't running, unhides it and unminimizes its windows), then presses **"Hang up"** if a call is running, or starts voice otherwise. If the message bar already has typed text, the Call key sets that text aside, starts voice, then restores the text. The clipboard is used only if Accessibility cannot edit the bar, and is restored afterward. It never sends the text.
 - Shows a green Grok face with **VOICE ON**, or a red one with **VOICE OFF**, in the bottom-right corner.
 - A second press within 0.5 seconds is ignored, so a double tap won't flip the call back.
 - If **"Start voice when the Call key opens Grok"** is off and Grok Bot wasn't in front, the Call key only brings Grok Bot forward.
