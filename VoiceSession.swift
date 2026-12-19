@@ -98,7 +98,9 @@ final class VoiceSession {
                 revealGrokUI(reason: "still no voice button")
             }
             let hit = snap.voiceAction
-            let ready = hit != nil && (DRY || (grokIsFrontmost() && buttonEnabled(hit!.el)))
+            // A hidden Start voice chat control can report disabled. Still use it when the composer has text.
+            let enabledOK = hit.map { buttonEnabled($0.el) || snap.messageBarHasText } ?? false
+            let ready = hit != nil && (DRY || (grokIsFrontmost() && enabledOK))
             guard ready, let hit else {
                 if Date() < deadline { self.waitForVoiceButton(deadline: deadline, firstDelay: 0.05); return }
                 guard let hit else {
@@ -161,10 +163,17 @@ final class VoiceSession {
                     let current = readGrokSnapshot()
                     self.pressTime = Date()
                     if current.hangUp == nil, let start = current.startVoice, grokIsFrontmost() {
-                        _ = clickAXElementCenter(start.el)
+                        // A hidden Start voice chat control often has no clickable frame. Press it instead of giving up.
+                        if start.hasClickableFrame {
+                            _ = clickAXElementCenter(start.el)
+                        } else {
+                            log("  start control has no clickable frame (hidden=\(start.hidden)); AXPress")
+                            _ = press(start.el)
+                        }
                     } else if current.hangUp == nil, current.startVoice != nil {
                         log("  mouse click skipped: Grok is not frontmost (\(frontmostID()))")
                     } else {
+                        current.logSummary(prefix: "  snapshot")
                         log("  mouse click skipped: button is \(current.voiceAction?.label ?? "none")")
                     }
                     if DRY {

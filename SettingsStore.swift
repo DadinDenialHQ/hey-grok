@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Combine
 import ServiceManagement
 
 // How easily "hey Grok" triggers. Normal is the default: boost quiet speech so a normal voice

@@ -242,6 +242,9 @@ struct AXControl {
     let help: String
     let identifier: String
     let value: String
+    let hidden: Bool
+    let frame: CGRect?
+    let actions: [String]
 
     var names: [String] {
         [title, desc, help, identifier].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
@@ -255,6 +258,11 @@ struct AXControl {
     }
 
     var blob: String { names.joined(separator: " ").lowercased() }
+
+    var hasClickableFrame: Bool {
+        guard let frame else { return false }
+        return frame.width > 1 && frame.height > 1
+    }
 }
 
 // One Accessibility read of Grok Bot. Call key, Mute key, menu bar, wake word, and auto-close share this.
@@ -293,14 +301,21 @@ struct GrokSnapshot {
     }
 
     func logSummary(prefix: String) {
-        let start = startVoice.map { startVoiceExact ? "Start voice chat" : "alternate \"\($0.primaryLabel)\"" } ?? "none"
+        let start: String
+        if let startVoice {
+            let name = startVoiceExact ? "Start voice chat" : "alternate \"\(startVoice.primaryLabel)\""
+            let vis = startVoice.hidden ? "hidden" : (startVoice.hasClickableFrame ? "visible" : "no-frame")
+            start = "\(name) \(startVoice.role) \(vis)"
+        } else {
+            start = "none"
+        }
         let hang = hangUp == nil ? "none" : "Hang up"
         let mic = mute.map { "\($0.label) (\($0.role))" } ?? "none"
         let send = sendButton.map { $0.primaryLabel.isEmpty ? $0.role : $0.primaryLabel } ?? "none"
         let typed = messageBarHasText ? "yes \"\(messageBarPreview)\"" : "no"
         log("\(prefix): hangUp=\(hang) start=\(start) mute=\(mic) send=\(send) typedText=\(typed) nodes=\(nodesWalked)")
         if hangUp == nil && startVoice == nil && !candidates.isEmpty {
-            log("\(prefix) candidates: \(candidates.prefix(12).joined(separator: " | "))")
+            log("\(prefix) candidates: \(candidates.prefix(16).joined(separator: " | "))")
         }
     }
 }
@@ -319,7 +334,7 @@ func isHangUpControl(_ c: AXControl) -> Bool {
 }
 
 func isExactStartVoice(_ c: AXControl) -> Bool {
-    namesContain(c.names, "Start voice chat")
+    namesContain(c.names, "Start voice chat") || c.blob.contains("start voice chat")
 }
 
 func isMuteName(_ names: [String]) -> String? {
@@ -336,8 +351,9 @@ func looksLikeStartVoice(_ c: AXControl, sendVisible: Bool) -> Bool {
     if isHangUpControl(c) || isMuteName(c.names) != nil || isSendControl(c) { return false }
     let blob = c.blob
     if blob.contains("start voice") || blob.contains("voice chat") || blob.contains("voice mode") { return true }
+    if blob.contains("waveform") { return true }
     if c.identifier.lowercased().contains("voice") && !blob.contains("mute") { return true }
-    // When text is typed, Grok often swaps Start voice chat for Send and may leave a voice/mic control beside it.
+    // When text is typed, Grok hides Start voice chat. A remaining voice/mic control beside Send can still start it.
     if sendVisible {
         if blob.contains("voice") && !blob.contains("mute") { return true }
         if (blob.contains("microphone") || blob == "mic" || blob.contains(" talk")) && !blob.contains("mute") { return true }
@@ -346,7 +362,19 @@ func looksLikeStartVoice(_ c: AXControl, sendVisible: Bool) -> Bool {
 }
 
 func isPressableRole(_ role: String) -> Bool {
-    role == kAXButtonRole || role == kAXCheckBoxRole || role == "AXRadioButton" || role == "AXPopUpButton" || role == "AXMenuButton"
+    role == kAXButtonRole || role == kAXCheckBoxRole || role == "AXRadioButton" || role == "AXPopUpButton"
+        || role == "AXMenuButton" || role == "AXMenuItem"
+}
+
+func axActions(_ el: AXUIElement) -> [String] {
+    var v: CFArray?
+    guard AXUIElementCopyActionNames(el, &v) == .success, let arr = v as? [String] else { return [] }
+    return arr
+}
+
+func axFrame(_ el: AXUIElement) -> CGRect? {
+    guard let origin = axCGPoint(el, kAXPositionAttribute), let size = axCGSize(el, kAXSizeAttribute) else { return nil }
+    return CGRect(origin: origin, size: size)
 }
 
 func readAXControl(_ el: AXUIElement) -> AXControl {
@@ -360,8 +388,18 @@ func readAXControl(_ el: AXUIElement) -> AXControl {
         desc: axString(el, kAXDescriptionAttribute) ?? "",
         help: axString(el, kAXHelpAttribute as String) ?? "",
         identifier: axString(el, kAXIdentifierAttribute as String) ?? "",
-        value: value
+        value: value,
+        hidden: axBool(el, kAXHiddenAttribute as String),
+        frame: axFrame(el),
+        actions: axActions(el)
     )
+}
+
+func axMenuBar(_ root: AXUIElement) -> AXUIElement? {
+    var v: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(root, kAXMenuBarAttribute as CFString, &v) == .success, let v else { return nil }
+    guard CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
+    return (v as! AXUIElement)
 }
 
 func messageBarText(from c: AXControl) -> String? {
@@ -390,17 +428,21 @@ func readGrokSnapshot() -> GrokSnapshot {
 
     func consider(_ el: AXUIElement) {
         let c = readAXControl(el)
+        let pressable = isPressableRole(c.role) || c.actions.contains(kAXPressAction as String)
+        // Grok hides Start voice chat when the composer has text. Keep a hidden match.
         if hangUp == nil && isHangUpControl(c) { hangUp = c }
         if exactStart == nil && isExactStartVoice(c) { exactStart = c }
-        if send == nil && isSendControl(c) && isPressableRole(c.role) { send = c }
-        if mute == nil, isPressableRole(c.role), let label = isMuteName(c.names) {
+        if send == nil && isSendControl(c) && pressable { send = c }
+        if mute == nil, pressable, let label = isMuteName(c.names) {
             mute = MuteHit(el: el, label: label, value: c.value, role: c.role)
         }
         if let text = messageBarText(from: c), messageText.isEmpty { messageText = text }
-        if isPressableRole(c.role) {
+        if pressable {
             pressables.append(c)
-            if !c.primaryLabel.isEmpty && candidates.count < 24 {
-                candidates.append("\(c.role):\(c.primaryLabel)")
+            if candidates.count < 32 {
+                let name = c.primaryLabel.isEmpty ? "(unnamed)" : c.primaryLabel
+                let vis = c.hidden ? " hidden" : ""
+                candidates.append("\(c.role):\(name)\(vis)")
             }
         }
     }
@@ -419,6 +461,10 @@ func readGrokSnapshot() -> GrokSnapshot {
             walk(w, 1)
             if hangUp != nil { break }
         }
+    }
+    // Start voice chat has no keybinding. If the composer hid the button, it may still be in the menu bar.
+    if exactStart == nil, let menu = axMenuBar(root) {
+        walk(menu, 1)
     }
 
     let sendVisible = send != nil || !messageText.isEmpty
