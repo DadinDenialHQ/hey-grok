@@ -6,7 +6,7 @@ Hey Grok asks for as little as it can. Here's each permission, what it's for, an
 
 Hey Grok uses Accessibility to:
 
-- find and press Grok Bot's start-voice control (**Start voice chat**, or the voice button that remains when the message bar has text), **Hang up**, **Mute** and **Unmute**;
+- find and press Grok Bot's **Start voice chat**, **Hang up**, **Mute** and **Unmute** controls. When the message bar already has text, Hey Grok sets that text aside, presses **Start voice chat**, then puts the text back;
 - bring Grok Bot's minimized windows back, or minimize them when **Minimize Grok after hanging up** is on;
 - read whether a call is running and whether the mic is muted, which drives the menu bar icon and the wake word.
 
