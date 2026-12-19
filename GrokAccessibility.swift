@@ -346,6 +346,12 @@ func isControlElement(_ c: AXControl, inMenu: Bool) -> Bool {
 }
 
 // Match only title, description, help, or identifier, exactly. Never AXValue (message text) and never a substring.
+func isMuteControlElement(_ c: AXControl, inMenu: Bool) -> Bool {
+    if inMenu { return c.role == "AXMenuItem" }
+    let ok = c.role == (kAXCheckBoxRole as String) || c.role == (kAXButtonRole as String) || c.role == "AXCheckBox" || c.role == "AXToggle"
+    return ok && isSmallControl(c)
+}
+
 func isHangUpControl(_ c: AXControl, inMenu: Bool = false) -> Bool {
     isControlElement(c, inMenu: inMenu) && (namesContain(c.names, "Hang up") || namesContain(c.names, "Hangup") || namesContain(c.names, "End call"))
 }
@@ -444,7 +450,8 @@ func readGrokSnapshot() -> GrokSnapshot {
         if hangUp == nil && isHangUpControl(c, inMenu: inMenu) { hangUp = c }
         if exactStart == nil && isExactStartVoice(c, inMenu: inMenu) { exactStart = c }
         if send == nil && !inMenu && isSendControl(c) { send = c }
-        if mute == nil, isControlElement(c, inMenu: inMenu), let label = isMuteName(c.names) {
+        // Grok's in-call mic toggle is an AXCheckBox (as in 1.2.5), or an AXButton / AXToggle.
+        if mute == nil, isMuteControlElement(c, inMenu: inMenu), let label = isMuteName(c.names) {
             mute = MuteHit(el: el, label: label, value: c.value, role: c.role)
         }
         if isMessageBar(c), messageBarEl == nil {
