@@ -98,6 +98,16 @@ final class VoiceSession {
                 revealGrokUI(reason: "still no voice button")
             }
             let hit = snap.voiceAction
+            // Text in the bar: Grok shows Send message instead of Start voice chat. Set the text aside, start voice, put it back.
+            if hit == nil, self.intent != .hangUp, snap.running, snap.messageBarHasText, snap.messageBar != nil,
+               !TypedTextStart.shared.active, grokIsFrontmost() || DRY {
+                self.phase = .pressing
+                snap.logSummary(prefix: "  snapshot")
+                TypedTextStart.shared.begin { started in
+                    self.finishVoice(turningOn: true, on: started, confirmed: started)
+                }
+                return
+            }
             // A hidden Start voice chat control can report disabled. Still use it when the composer has text.
             let enabledOK = hit.map { buttonEnabled($0.el) || snap.messageBarHasText } ?? false
             let ready = hit != nil && (DRY || (grokIsFrontmost() && enabledOK))

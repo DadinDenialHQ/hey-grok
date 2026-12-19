@@ -59,6 +59,10 @@ if PROBE {
     if let hit = snap.voiceAction { print("probe voice target: \(hit.label)") }
     else { print("probe voice target: none found" + (grokBotApp() == nil ? " (Grok Bot not running)" : "")) }
     snap.logSummary(prefix: "probe")
+    print("probe message bar found: \(snap.messageBar != nil)  send button: \(snap.sendButton?.primaryLabel ?? "none")")
+    if snap.voiceAction == nil && snap.messageBarHasText && !snap.callUp {
+        print("probe: bar has text and no Start voice chat; Call key would set the text aside, start voice, and put it back")
+    }
     exit(0)
 }
 

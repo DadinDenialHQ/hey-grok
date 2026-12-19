@@ -275,6 +275,8 @@ struct GrokSnapshot {
     var sendButton: AXControl?
     var messageBarHasText: Bool
     var messageBarPreview: String
+    var messageBar: AXUIElement? = nil
+    var messageBarValue: String = ""
     var candidates: [String]
     var nodesWalked: Int
 
@@ -405,11 +407,15 @@ func axMenuBar(_ root: AXUIElement) -> AXUIElement? {
     return (v as! AXUIElement)
 }
 
-func messageBarText(from c: AXControl) -> String? {
+func isMessageBar(_ c: AXControl) -> Bool {
     let role = c.role
-    guard role == kAXTextAreaRole as String || role == kAXTextFieldRole as String || role == "AXTextArea" || role == "AXTextField" else { return nil }
+    guard role == kAXTextAreaRole as String || role == kAXTextFieldRole as String || role == "AXTextArea" || role == "AXTextField" else { return false }
     // Only the composer (AXTextArea "Prompt"). Other fields, like the "Bot name" field in the details panel, are not the message bar.
-    guard namesContain([c.desc, c.title, c.help], "Prompt") else { return nil }
+    return namesContain([c.desc, c.title, c.help], "Prompt")
+}
+
+func messageBarText(from c: AXControl) -> String? {
+    guard isMessageBar(c) else { return nil }
     let text = c.value.trimmingCharacters(in: .whitespacesAndNewlines)
     if text.isEmpty { return nil }
     return text
@@ -426,6 +432,8 @@ func readGrokSnapshot() -> GrokSnapshot {
     var mute: MuteHit?
     var send: AXControl?
     var messageText = ""
+    var messageBarEl: AXUIElement?
+    var messageBarRaw = ""
     var candidates: [String] = []
     var n = 0
 
@@ -439,7 +447,11 @@ func readGrokSnapshot() -> GrokSnapshot {
         if mute == nil, isControlElement(c, inMenu: inMenu), let label = isMuteName(c.names) {
             mute = MuteHit(el: el, label: label, value: c.value, role: c.role)
         }
-        if let text = messageBarText(from: c), messageText.isEmpty { messageText = text }
+        if isMessageBar(c), messageBarEl == nil {
+            messageBarEl = el
+            messageBarRaw = c.value
+            if let text = messageBarText(from: c) { messageText = text }
+        }
         if candidates.count < 32, !inMenu, c.role == (kAXButtonRole as String), isSmallControl(c) {
             let name = c.primaryLabel.isEmpty ? "(unnamed)" : c.primaryLabel
             candidates.append("\(c.role):\(name)")
@@ -488,6 +500,8 @@ func readGrokSnapshot() -> GrokSnapshot {
         sendButton: send,
         messageBarHasText: !messageText.isEmpty,
         messageBarPreview: preview,
+        messageBar: messageBarEl,
+        messageBarValue: messageBarRaw,
         candidates: candidates,
         nodesWalked: n
     )

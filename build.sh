@@ -21,7 +21,7 @@ cp Info.plist "$APP/Contents/Info.plist"
 /usr/bin/swiftc -O -swift-version 5 \
   main.swift Log.swift SettingsStore.swift Hotkeys.swift GrokAccessibility.swift \
   VoiceSession.swift MicKey.swift WakeWord.swift AutoClose.swift Overlays.swift \
-  SettingsUI.swift AppDelegate.swift \
+  SettingsUI.swift AppDelegate.swift TypedTextStart.swift \
   -o "$APP/Contents/MacOS/GrokVoice" \
   -framework AppKit -framework ApplicationServices -framework Carbon -framework Speech -framework AVFoundation
 # Stable self-signed identity keeps the designated requirement (and Accessibility grant) across rebuilds.
