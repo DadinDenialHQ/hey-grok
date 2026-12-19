@@ -103,7 +103,7 @@ final class Settings: ObservableObject {
 
     init() {
         if let s = SNAPSHOT_PREFS, let u = UserDefaults(suiteName: s) { d = u } else { d = .standard }
-        migrateLegacyHotkeySettings()
+        Settings.migrateLegacyHotkeySettings(d)
         d.register(defaults: ["allowInOtherApps": false, "allowInOtherAppsWarningConfirmed": false,
                               "callKeyEnabled": true, "muteKeyEnabled": true, "pttEnabled": true,
                               "overlaysEnabled": true, "minimizeAfterHangUp": false,
@@ -160,7 +160,8 @@ final class Settings: ObservableObject {
     }
 
     // Existing installs stored F4/F5 names. Copy those values once onto the Call key / Mute key names.
-    private func migrateLegacyHotkeySettings() {
+    // Static so init can run it before the stored properties are set.
+    private static func migrateLegacyHotkeySettings(_ d: UserDefaults) {
         let domainName = SNAPSHOT_PREFS ?? (Bundle.main.bundleIdentifier ?? "com.dreyhicks.grokvoice")
         let persisted = d.persistentDomain(forName: domainName) ?? [:]
         func copyBool(old: String, new: String) {

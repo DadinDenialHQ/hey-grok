@@ -19,7 +19,7 @@ cp assets/grok-voice-icon-1024.png "$APP/Contents/Resources/AppIconSource.png"
 cp assets/grok-voice-logo-with-text.png "$APP/Contents/Resources/LogoWithText.png"
 cp Info.plist "$APP/Contents/Info.plist"
 /usr/bin/swiftc -O -swift-version 5 \
-  GrokVoice.swift Log.swift SettingsStore.swift Hotkeys.swift GrokAccessibility.swift \
+  main.swift Log.swift SettingsStore.swift Hotkeys.swift GrokAccessibility.swift \
   VoiceSession.swift MicKey.swift WakeWord.swift AutoClose.swift Overlays.swift \
   SettingsUI.swift AppDelegate.swift \
   -o "$APP/Contents/MacOS/GrokVoice" \
