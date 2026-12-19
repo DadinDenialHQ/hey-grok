@@ -26,7 +26,7 @@ The wake word requires on-device recognition. If it isn't supported on your Mac,
 
 ## Input Monitoring (usually not needed)
 
-Hey Grok watches for the F4 and F5 keys with a system event tap. If macOS won't create that tap and Input Monitoring isn't granted, Hey Grok asks for Input Monitoring and tries again a few seconds later. The F18 and Command+Shift+0 fallback shortcuts use normal macOS hotkey registration and don't need it.
+Hey Grok watches for the Call key and Mute key with a system event tap. The defaults are F4 and F5, and either key can be changed in Settings. If macOS won't create that tap and Input Monitoring isn't granted, Hey Grok asks for Input Monitoring and tries again a few seconds later. The F18 and Command+Shift+0 fallback shortcuts use normal macOS hotkey registration and don't need it.
 
 ## Opening the app the first time
 
@@ -45,4 +45,4 @@ build.sh signs the app with a local self-signed identity named "Grok Voice Local
 
 ---
 
-More guides: [Wake word](wake-word.md) · [F4 & F5 behavior](f4-f5-behavior.md) · [Menu bar icon](menu-bar-icon.md) · [Hotkey toggles](hotkey-toggles.md)
+More guides: [Wake word](wake-word.md) · [Call key and Mute key behavior](f4-f5-behavior.md) · [Menu bar icon](menu-bar-icon.md) · [Hotkey toggles](hotkey-toggles.md)

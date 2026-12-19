@@ -25,8 +25,8 @@ Hovering over the icon shows "Hey Grok", "Grok Live" or "Muted".
 ## The menu
 
 - **Hey Grok** (header)
-- **F4 voice toggle · On/Off**
-- **F5 microphone · On/Off**
+- **Call key F4 · On/Off** (shows whichever key is assigned; F4 is the default)
+- **Mute key F5 · On/Off** (shows whichever key is assigned; F5 is the default)
 - **Accessibility not granted**, shown only when Accessibility permission is missing. Choosing it opens the Accessibility settings.
 - **Settings…** (Command+,)
 - **Show Tour**
@@ -34,8 +34,8 @@ Hovering over the icon shows "Hey Grok", "Grok Live" or "Muted".
 
 ## Hiding the icon
 
-If you ever want the Hey Grok icon out of the menu bar, quit Hey Grok from its menu. Keep in mind that quitting also turns off the F4/F5 shortcuts, the fallback shortcuts, and the wake word (so "hey Grok" will no longer start or unmute a call). Idle auto-close stops too, because Hey Grok is no longer running. To stop it coming back at login, turn off **Settings > General > Open at login**.
+If you ever want the Hey Grok icon out of the menu bar, quit Hey Grok from its menu. Keep in mind that quitting also turns off the Call key and Mute key shortcuts, the fallback shortcuts, and the wake word (so "hey Grok" will no longer start or unmute a call). Idle auto-close stops too, because Hey Grok is no longer running. To stop it coming back at login, turn off **Settings > General > Open at login**.
 
 ---
 
-More guides: [Wake word](wake-word.md) · [F4 & F5 behavior](f4-f5-behavior.md) · [Permissions](permissions.md) · [Hotkey toggles](hotkey-toggles.md)
+More guides: [Wake word](wake-word.md) · [Call key and Mute key behavior](f4-f5-behavior.md) · [Permissions](permissions.md) · [Hotkey toggles](hotkey-toggles.md)
