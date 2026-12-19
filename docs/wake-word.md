@@ -23,8 +23,8 @@ It pauses as soon as the mic goes live, so recognition doesn't sit on an open mi
 
 ## What happens when it hears you
 
-- **No call running:** Hey Grok brings Grok Bot forward (launching it if needed) and presses **Start voice chat**. That is the same path the Call key uses. The Call key defaults to F4 and can be changed in Settings.
-- **Call running and the mic muted:** Hey Grok presses Grok Bot's **Unmute** button. The menu bar icon turns green with **live**, and the mic flash overlay shows **LIVE**.
+- **No call running:** Hey Grok brings Grok Bot forward (launching it if needed) and starts voice. That is the same path the Call key uses, including when the message bar already has typed text. The Call key defaults to F4 and can be changed in Settings.
+- **Call running and the mic muted:** Hey Grok clicks Grok Bot's **Unmute** button, the same click the Mute key uses. The menu bar icon turns green with **live**, and the mic flash overlay shows **LIVE**.
 - It never mutes a live mic, and it never hangs up.
 - If the mic went live in the meantime, it does nothing.
 - A repeat within 1.5 seconds of the last match is ignored.

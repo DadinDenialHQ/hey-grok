@@ -12,7 +12,7 @@ Hey Grok lives in the menu bar. There's no Dock icon, and the icon itself tells 
 | A green Grok face with the word **live** in green | A call is running and Grok's mic is live |
 | A red Grok face with the word **muted** in red | A call is running and Grok's mic is muted |
 
-Hey Grok checks Grok Bot's state about every half second without pressing anything. A call counts as running when Grok Bot shows its **Hang up** button, and the mic state comes from Grok Bot's own mute button. If Grok Bot isn't running, the icon shows the normal app icon.
+Hey Grok checks Grok Bot's state about every half second without pressing anything, in one Accessibility read. A call counts as running when Grok Bot shows **Hang up** or its in-call mute button, and the mic state comes from that mute button. If Grok Bot isn't running, the icon shows the normal app icon.
 
 Hovering over the icon shows "Hey Grok", "Grok Live" or "Muted".
 
